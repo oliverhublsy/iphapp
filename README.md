@@ -45,7 +45,7 @@ iPhone（安装运行真正的原生 App）
 2. 在本目录下打开 PowerShell 执行（本地仓库已初始化并完成首次提交）：
 
 ```powershell
-cd C:\Users\Administrator\.gemini\antigravity\scratch\HelloiPhone
+cd D:\work\Tem\iphone_app
 git remote add origin https://github.com/<你的用户名>/HelloiPhone.git
 git push -u origin main
 ```
