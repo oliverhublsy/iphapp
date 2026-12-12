@@ -1,0 +1,13 @@
+# XcodeGen 生成的工程（云端每次重新生成）
+*.xcodeproj/
+*.xcworkspace/
+
+# 构建产物
+build/
+DerivedData/
+Payload/
+*.ipa
+
+# 系统文件
+.DS_Store
+Thumbs.db

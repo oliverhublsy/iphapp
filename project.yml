@@ -1,0 +1,33 @@
+# XcodeGen 配置：在云端 macOS 上自动生成 HelloiPhone.xcodeproj
+# 这样 Windows 上就不需要手写/维护复杂的 .xcodeproj 文件
+name: HelloiPhone
+
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  HelloiPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    scheme: {}            # 生成共享 scheme，供 xcodebuild -scheme 使用
+    settings:
+      base:
+        PRODUCT_NAME: HelloiPhone
+        # Sideloadly 用免费 Apple ID 签名时会自动改写 Bundle ID，这里随便填一个即可
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.helloiphone
+        INFOPLIST_FILE: Support/Info.plist
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"          # 1 = iPhone
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+        # 云端不签名，签名交给 Windows 上的 Sideloadly
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
