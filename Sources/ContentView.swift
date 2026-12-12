@@ -2,39 +2,30 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
-    private let sevenDays: TimeInterval = 7 * 24 * 60 * 60
+    private let sevenDaysSeconds = 7 * 24 * 60 * 60
 
-    @AppStorage("seven_day_target_timestamp") private var targetTimestamp: Double = 0
+    @AppStorage("seven_day_origin_timestamp") private var originTimestamp: Double = 0
     @State private var now = Date()
-    @State private var resetRotation: Double = 0
     @State private var showOpenFailedAlert = false
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let themeColor = Color(red: 0.88, green: 0.14, blue: 0.20)
 
-    /// 剩余秒数
-    private var remainingSeconds: TimeInterval {
-        guard targetTimestamp > 0 else { return sevenDays }
-        return max(0, targetTimestamp - now.timeIntervalSince1970)
+    /// 7 天循环倒计时剩余秒数（满 7 天自动重新计时）
+    private var remainingSeconds: Int {
+        guard originTimestamp > 0 else { return sevenDaysSeconds }
+        let elapsed = max(0, Int(now.timeIntervalSince1970 - originTimestamp))
+        let mod = elapsed % sevenDaysSeconds
+        return mod == 0 ? sevenDaysSeconds : (sevenDaysSeconds - mod)
     }
 
-    /// 倒计时剩余比例 (0...1)
-    private var progress: Double {
-        min(1, max(0, remainingSeconds / sevenDays))
-    }
-
-    /// 剩余时间不足 24 小时切换提醒色
-    private var ringColor: Color {
-        remainingSeconds < 24 * 60 * 60 ? .orange : themeColor
-    }
-
-    private var formattedCountdown: (days: Int, clock: String) {
-        let total = Int(remainingSeconds)
+    private var countdownText: String {
+        let total = remainingSeconds
         let days = total / 86_400
         let hours = (total % 86_400) / 3_600
         let minutes = (total % 3_600) / 60
         let seconds = total % 60
-        return (days, String(format: "%02d:%02d:%02d", hours, minutes, seconds))
+        return String(format: "%d天 %02d:%02d:%02d", days, hours, minutes, seconds)
     }
 
     var body: some View {
@@ -42,27 +33,30 @@ struct ContentView: View {
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
 
-            VStack(spacing: 36) {
-                Spacer()
-
-                // 7 天倒计时环
-                countdownRing
-
-                // 下班听歌按钮（无标题、无小字）
+            VStack(spacing: 18) {
+                // 第一行：下班听歌按钮
                 ActionConfirmButton(
                     title: "下班听歌",
                     systemImage: "play.fill",
                     tint: themeColor,
                     action: openNeteaseMusic
                 )
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
 
                 Spacer()
+
+                // 最底下一行：灰色小字 7 天循环倒计时
+                Text("倒计时 \(countdownText)")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 16)
             }
         }
         .onAppear {
-            if targetTimestamp <= 0 {
-                targetTimestamp = Date().timeIntervalSince1970 + sevenDays
+            if originTimestamp <= 0 {
+                originTimestamp = Date().timeIntervalSince1970
             }
             now = Date()
         }
@@ -71,67 +65,6 @@ struct ContentView: View {
         }
         .alert("无法打开网易云音乐", isPresented: $showOpenFailedAlert) {
             Button("好", role: .cancel) {}
-        }
-    }
-
-    // MARK: - 7 天倒计时圆环
-    private var countdownRing: some View {
-        let time = formattedCountdown
-
-        return ZStack {
-            // 底部轨道环
-            Circle()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 14)
-
-            // 进度环
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(
-                    ringColor,
-                    style: StrokeStyle(lineWidth: 14, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.3), value: progress)
-
-            // 倒计时数字 + 重置按钮
-            VStack(spacing: 8) {
-                Text("\(time.days)天")
-                    .font(.system(size: 46, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-
-                Text(time.clock)
-                    .font(.system(size: 22, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    resetCountdown()
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(resetRotation))
-                        .frame(width: 36, height: 36)
-                        .background(Color(.tertiarySystemGroupedBackground))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-            }
-        }
-        .frame(width: 240, height: 240)
-        .padding(28)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-    }
-
-    // MARK: - 重置 7 天倒计时
-    private func resetCountdown() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
-            resetRotation -= 360
-            targetTimestamp = Date().timeIntervalSince1970 + sevenDays
-            now = Date()
         }
     }
 
@@ -187,8 +120,8 @@ struct ActionConfirmButton: View {
                 ZStack {
                     Capsule(style: .continuous)
                         .fill(tint)
-                        .frame(width: phase == .idle ? nil : 56, height: 56)
-                        .frame(maxWidth: phase == .idle ? .infinity : 56)
+                        .frame(width: phase == .idle ? nil : 52, height: 52)
+                        .frame(maxWidth: phase == .idle ? .infinity : 52)
 
                     if phase == .idle {
                         HStack(spacing: 8) {
@@ -214,7 +147,7 @@ struct ActionConfirmButton: View {
             .buttonStyle(.plain)
             .disabled(phase != .idle)
         }
-        .frame(height: 58)
+        .frame(height: 54)
     }
 
     private func trigger() {
