@@ -12,6 +12,11 @@ enum BLEPalette {
     static let mutedBar = Color.white.opacity(0.18)
 }
 
+/// 统一收起系统软键盘
+private func dismissSystemKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 /// 蓝牙 Tab 根视图（使用原生 NavigationStack + Toolbar，在 iOS 26 自动呈现原生液态玻璃按钮与返回动效）
 struct BluetoothRootView: View {
     @ObservedObject var manager: BluetoothManager
@@ -33,6 +38,7 @@ struct BluetoothRootView: View {
 
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
+                            dismissSystemKeyboard()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             withAnimation(.easeOut(duration: 0.2)) {
                                 manager.filterUnnamed.toggle()
@@ -43,6 +49,7 @@ struct BluetoothRootView: View {
                         }
 
                         Button {
+                            dismissSystemKeyboard()
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             manager.toggleScan()
                         } label: {
@@ -62,11 +69,15 @@ struct BluetoothRootView: View {
             manager.activateIfNeeded()
         }
         .onDisappear {
+            dismissSystemKeyboard()
             if manager.connectedPeripheral == nil {
                 manager.stopScan()
             }
         }
         .onChange(of: manager.connectedPeripheral != nil) { _, connected in
+            if connected {
+                dismissSystemKeyboard()
+            }
             showServices = connected
         }
         .onChange(of: showServices) { _, showing in
@@ -81,6 +92,7 @@ struct BluetoothRootView: View {
 struct BluetoothScanView: View {
     @ObservedObject var manager: BluetoothManager
     @Binding var searchText: String
+    @FocusState private var isSearchFocused: Bool
 
     private var filteredPeripherals: [DiscoveredPeripheral] {
         manager.peripherals
@@ -96,10 +108,14 @@ struct BluetoothScanView: View {
 
     var body: some View {
         ZStack {
-            BLEPalette.background.ignoresSafeArea()
+            BLEPalette.background
+                .ignoresSafeArea()
+                .onTapGesture {
+                    hideSearchKeyboard()
+                }
 
             VStack(spacing: 0) {
-                // 搜索栏 + 设备计数
+                // 搜索栏 + 取消/设备计数
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
@@ -108,8 +124,13 @@ struct BluetoothScanView: View {
                         TextField("搜索设备名称或 UUID", text: $searchText)
                             .font(.subheadline)
                             .foregroundStyle(.white)
+                            .focused($isSearchFocused)
+                            .submitLabel(.search)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                            .onSubmit {
+                                hideSearchKeyboard()
+                            }
                         if !searchText.isEmpty {
                             Button {
                                 searchText = ""
@@ -125,10 +146,24 @@ struct BluetoothScanView: View {
                     .background(BLEPalette.sectionCard)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    Text("\(filteredPeripherals.count) 台")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(BLEPalette.labelGray)
+                    if isSearchFocused {
+                        Button("取消") {
+                            hideSearchKeyboard()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
+                    } else {
+                        Text("\(filteredPeripherals.count) 台")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BLEPalette.labelGray)
+                            .onTapGesture {
+                                hideSearchKeyboard()
+                            }
+                    }
                 }
+                .animation(.easeOut(duration: 0.2), value: isSearchFocused)
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
                 .padding(.bottom, 12)
@@ -148,9 +183,12 @@ struct BluetoothScanView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
+                    .onTapGesture {
+                        hideSearchKeyboard()
+                    }
                 }
 
-                // 设备列表
+                // 设备列表（点击列表任意处或轻轻滑动，立即收起键盘且不阻挡按钮点击）
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         if filteredPeripherals.isEmpty {
@@ -173,13 +211,32 @@ struct BluetoothScanView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, minHeight: 360, alignment: .top)
                 }
+                .scrollDismissesKeyboard(.immediately)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if isSearchFocused {
+                            hideSearchKeyboard()
+                        }
+                    }
+                )
                 .refreshable {
+                    hideSearchKeyboard()
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     manager.startScan(clearExisting: true)
                 }
             }
         }
+        .onDisappear {
+            isSearchFocused = false
+        }
+    }
+
+    private func hideSearchKeyboard() {
+        isSearchFocused = false
+        dismissSystemKeyboard()
     }
 
     private func peripheralRow(_ item: DiscoveredPeripheral) -> some View {
@@ -225,6 +282,7 @@ struct BluetoothScanView: View {
 
             // 右侧：连接按钮
             Button {
+                hideSearchKeyboard()
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 manager.connect(to: item)
             } label: {
@@ -462,13 +520,16 @@ struct BluetoothServicesView: View {
     }
 }
 
-// MARK: - 3. 特征值读写与通知调试页
+// MARK: - 3. 特征值读写、常用数据包管理与通知调试页
 struct CharacteristicDetailView: View {
     @ObservedObject var manager: BluetoothManager
     let characteristic: CBCharacteristic
 
     @State private var inputText = ""
     @State private var isHexMode = true
+    @State private var inputFeedback: (text: String, isError: Bool)? = nil
+    @State private var showAddPacketSheet = false
+    @FocusState private var isInputFocused: Bool
 
     private var isNotifying: Bool {
         manager.notifyingCharacteristics.contains(characteristic.uuid) || characteristic.isNotifying
@@ -488,6 +549,7 @@ struct CharacteristicDetailView: View {
 
             ScrollView {
                 VStack(spacing: 12) {
+                    // 特征值基本信息 + 读取/监听按钮
                     VStack(alignment: .leading, spacing: 10) {
                         Text("UUID: \(characteristic.uuid.uuidString)")
                             .font(.caption.monospaced())
@@ -517,6 +579,7 @@ struct CharacteristicDetailView: View {
                         HStack(spacing: 10) {
                             if canRead {
                                 Button {
+                                    isInputFocused = false
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     manager.readValue(for: characteristic)
                                 } label: {
@@ -533,6 +596,7 @@ struct CharacteristicDetailView: View {
 
                             if canNotify {
                                 Button {
+                                    isInputFocused = false
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     manager.setNotify(!isNotifying, for: characteristic)
                                 } label: {
@@ -552,48 +616,13 @@ struct CharacteristicDetailView: View {
                     .background(BLEPalette.sectionCard)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+                    // 写入数据 + 常用数据包模块
                     if canWrite {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("写入数据")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                Spacer()
-                                Picker("", selection: $isHexMode) {
-                                    Text("HEX").tag(true)
-                                    Text("UTF-8").tag(false)
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 130)
-                            }
-
-                            TextField(isHexMode ? "例如：A1 B2 03 FF" : "输入要发送的文本", text: $inputText)
-                                .font(.subheadline.monospaced())
-                                .foregroundStyle(.white)
-                                .padding(10)
-                                .background(BLEPalette.innerCard)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-
-                            Button {
-                                sendData()
-                            } label: {
-                                Text("发送")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                                    .background(BLEPalette.accentBlue)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(14)
-                        .background(BLEPalette.sectionCard)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        writeDataSection
+                        savedPacketsSection
                     }
 
+                    // 收发日志区
                     VStack(alignment: .leading, spacing: 8) {
                         Text("收发日志")
                             .font(.subheadline.weight(.semibold))
@@ -634,10 +663,261 @@ struct CharacteristicDetailView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if isInputFocused {
+                        isInputFocused = false
+                        dismissSystemKeyboard()
+                    }
+                }
+            )
         }
         .navigationTitle(BLEFormatting.characteristicName(for: characteristic.uuid))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .sheet(isPresented: $showAddPacketSheet) {
+            AddSavedPacketSheet(
+                initialPayload: inputText,
+                initialIsHex: isHexMode
+            ) { name, payload, isHex in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    manager.addSavedPacket(name: name, payload: payload, isHex: isHex)
+                }
+                showFeedback("已添加到常用数据包", isError: false)
+            }
+        }
+    }
+
+    // MARK: - 写入数据卡片
+    private var writeDataSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("写入数据")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Picker("", selection: $isHexMode) {
+                    Text("HEX").tag(true)
+                    Text("UTF-8").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 130)
+            }
+
+            HStack(spacing: 8) {
+                TextField(isHexMode ? "例如：A1 B2 03 FF" : "输入要发送的文本", text: $inputText)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.white)
+                    .focused($isInputFocused)
+                    .submitLabel(.done)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit {
+                        isInputFocused = false
+                    }
+
+                if !inputText.isEmpty {
+                    Button {
+                        inputText = ""
+                        inputFeedback = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(BLEPalette.labelGray)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+            .background(BLEPalette.innerCard)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if let feedback = inputFeedback {
+                Text(feedback.text)
+                    .font(.caption)
+                    .foregroundStyle(feedback.isError ? .orange : BLEPalette.accentBlue)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    saveCurrentInputAsPacket()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.caption)
+                        Text("存为常用")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(BLEPalette.accentBlue)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(BLEPalette.accentBlue.opacity(0.16))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    isInputFocused = false
+                    dismissSystemKeyboard()
+                    sendData()
+                } label: {
+                    Text("发送")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(BLEPalette.accentBlue)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(BLEPalette.sectionCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: - 常用数据包卡片（支持添加、点击一键填入、删除）
+    private var savedPacketsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("常用数据包")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                if !manager.savedPackets.isEmpty {
+                    Text("\(manager.savedPackets.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(BLEPalette.labelGray)
+                }
+                Spacer()
+                Button {
+                    isInputFocused = false
+                    dismissSystemKeyboard()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showAddPacketSheet = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("添加")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(BLEPalette.accentBlue)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .stroke(BLEPalette.accentBlue.opacity(0.85), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if manager.savedPackets.isEmpty {
+                Text("暂无常用数据包，点击右上角「+ 添加」或输入后点「存为常用」")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(manager.savedPackets) { packet in
+                        savedPacketRow(packet)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(BLEPalette.sectionCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func savedPacketRow(_ packet: SavedBLEPacket) -> some View {
+        let isSelected = inputText == packet.payload && isHexMode == packet.isHex
+
+        return HStack(spacing: 10) {
+            Button {
+                isInputFocused = false
+                dismissSystemKeyboard()
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isHexMode = packet.isHex
+                    inputText = packet.payload
+                }
+                showFeedback("已填入「\(packet.displayTitle)」，点击发送即可", isError: false)
+            } label: {
+                HStack(spacing: 10) {
+                    Text(packet.isHex ? "HEX" : "UTF-8")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(packet.isHex ? BLEPalette.accentBlue : .green)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background((packet.isHex ? BLEPalette.accentBlue : Color.green).opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !packet.name.isEmpty {
+                            Text(packet.name)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Text(packet.payload)
+                            .font(.system(size: packet.name.isEmpty ? 13.5 : 12, design: .monospaced))
+                            .foregroundStyle(packet.name.isEmpty ? .white : BLEPalette.labelGray)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // 删除常用数据包按钮
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    manager.deleteSavedPacket(packet)
+                }
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 13))
+                    .foregroundStyle(BLEPalette.labelGray)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(BLEPalette.innerCard)
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(BLEPalette.accentBlue.opacity(0.75), lineWidth: 1)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func saveCurrentInputAsPacket() {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showFeedback("请先输入数据包内容，或点下方「+ 添加」", isError: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        if isHexMode && BLEFormatting.data(fromHex: trimmed) == nil {
+            showFeedback("HEX 格式不正确（需为偶数位 0-9 / A-F）", isError: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+            manager.addSavedPacket(name: "", payload: trimmed, isHex: isHexMode)
+        }
+        showFeedback("已保存到常用数据包", isError: false)
     }
 
     private func sendData() {
@@ -648,11 +928,110 @@ struct CharacteristicDetailView: View {
             payload = inputText.data(using: .utf8)
         }
         guard let payload, !payload.isEmpty else {
+            showFeedback(isHexMode ? "HEX 格式不正确（需为偶数位 0-9 / A-F）" : "请输入要发送的文本", isError: true)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         manager.write(payload, to: characteristic, isHexDisplay: isHexMode)
+        showFeedback("已发送 \(payload.count) 字节", isError: false)
+    }
+
+    private func showFeedback(_ text: String, isError: Bool) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            inputFeedback = (text, isError)
+        }
+    }
+}
+
+// MARK: - 添加常用数据包弹窗
+struct AddSavedPacketSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name: String = ""
+    @State private var payload: String
+    @State private var isHex: Bool
+    @State private var errorMessage: String?
+
+    let onSave: (String, String, Bool) -> Void
+
+    init(initialPayload: String = "", initialIsHex: Bool = true, onSave: @escaping (String, String, Bool) -> Void) {
+        _payload = State(initialValue: initialPayload)
+        _isHex = State(initialValue: initialIsHex)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                BLEPalette.background.ignoresSafeArea()
+
+                Form {
+                    Section("备注名称（选填）") {
+                        TextField("例如：开机指令 / 查询状态", text: $name)
+                            .foregroundStyle(.white)
+                            .listRowBackground(BLEPalette.sectionCard)
+                    }
+
+                    Section("数据格式与内容") {
+                        Picker("格式", selection: $isHex) {
+                            Text("HEX").tag(true)
+                            Text("UTF-8").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowBackground(BLEPalette.sectionCard)
+
+                        TextField(isHex ? "例如：A1 B2 03 FF" : "输入文本内容", text: $payload)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.white)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .listRowBackground(BLEPalette.sectionCard)
+                    }
+
+                    if let errorMessage {
+                        Section {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                                .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.immediately)
+            }
+            .navigationTitle("添加常用数据包")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        save()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func save() {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "请输入数据包内容"
+            return
+        }
+        if isHex && BLEFormatting.data(fromHex: trimmed) == nil {
+            errorMessage = "HEX 格式不正确，请输入偶数位十六进制字符（如 A1 B2 03）"
+            return
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        onSave(name, trimmed, isHex)
+        dismiss()
     }
 }
 

@@ -41,6 +41,26 @@ struct BLELogEntry: Identifiable {
     let text: String
 }
 
+/// 常用发送数据包模型（持久化保存）
+struct SavedBLEPacket: Identifiable, Codable, Equatable {
+    let id: UUID
+    var name: String
+    var payload: String
+    var isHex: Bool
+
+    init(id: UUID = UUID(), name: String, payload: String, isHex: Bool) {
+        self.id = id
+        self.name = name
+        self.payload = payload
+        self.isHex = isHex
+    }
+
+    var displayTitle: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? payload : trimmed
+    }
+}
+
 /// 真实 CoreBluetooth BLE 扫描、连接与调试管理器
 final class BluetoothManager: NSObject, ObservableObject {
     @Published var bluetoothState: CBManagerState = .unknown
@@ -58,16 +78,51 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published var characteristicValues: [CBUUID: Data] = [:]
     @Published var notifyingCharacteristics: Set<CBUUID> = []
     @Published var logsByCharacteristic: [CBUUID: [BLELogEntry]] = [:]
+    @Published var savedPackets: [SavedBLEPacket] = []
     @Published var lastErrorMessage: String?
 
     @AppStorage("ble_filter_unnamed") var filterUnnamed: Bool = false
     @AppStorage("ble_auto_chunk_write") var autoChunkWrite: Bool = true
 
+    private let savedPacketsStorageKey = "ble_saved_packets_v1"
     private var central: CBCentralManager?
     private var rssiTimer: Timer?
 
     override init() {
         super.init()
+        loadSavedPackets()
+    }
+
+    // MARK: - 常用数据包增删与持久化
+    func addSavedPacket(name: String, payload: String, isHex: Bool) {
+        let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPayload.isEmpty else { return }
+        let packet = SavedBLEPacket(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            payload: trimmedPayload,
+            isHex: isHex
+        )
+        savedPackets.insert(packet, at: 0)
+        persistSavedPackets()
+    }
+
+    func deleteSavedPacket(_ packet: SavedBLEPacket) {
+        savedPackets.removeAll { $0.id == packet.id }
+        persistSavedPackets()
+    }
+
+    private func loadSavedPackets() {
+        guard let data = UserDefaults.standard.data(forKey: savedPacketsStorageKey),
+              let decoded = try? JSONDecoder().decode([SavedBLEPacket].self, from: data) else {
+            return
+        }
+        savedPackets = decoded
+    }
+
+    private func persistSavedPackets() {
+        if let encoded = try? JSONEncoder().encode(savedPackets) {
+            UserDefaults.standard.set(encoded, forKey: savedPacketsStorageKey)
+        }
     }
 
     /// 首次进入蓝牙页面时再初始化 CoreBluetooth，避免刚打开首页就弹蓝牙权限框
