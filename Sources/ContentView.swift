@@ -1,42 +1,32 @@
 import SwiftUI
 
+enum AppTab: Hashable {
+    case home
+    case bluetooth
+}
+
 struct ContentView: View {
     @StateObject private var bluetoothManager = BluetoothManager()
     @State private var selectedTab: AppTab = .home
-    @State private var isShowingBluetoothDetail = false
-
-    private var shouldHideTabBar: Bool {
-        selectedTab == .bluetooth && isShowingBluetoothDetail
-    }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // 页面主体（保留各自状态，切换无闪烁）
-            ZStack {
-                if selectedTab == .home {
-                    HomeView()
-                        .transition(.opacity)
-                } else {
-                    BluetoothRootView(
-                        manager: bluetoothManager,
-                        isShowingDetail: $isShowingBluetoothDetail
-                    )
-                    .transition(.opacity)
+        // 使用系统原生 TabView，配合 Xcode 26 / iOS 26 SDK 编译后，
+        // 在 iOS 26 设备上自动呈现系统级液态玻璃悬浮 Tab 栏与滑动透镜边缘文字折射效果。
+        TabView(selection: $selectedTab) {
+            HomeView()
+                .tabItem {
+                    Label("首页", systemImage: "house.fill")
                 }
-            }
-            .animation(.easeOut(duration: 0.2), value: selectedTab)
+                .tag(AppTab.home)
 
-            // 底部悬浮液态玻璃 Tab 栏（首页 / 蓝牙）
-            if !shouldHideTabBar {
-                LiquidGlassTabBar(
-                    selectedTab: $selectedTab,
-                    forceDarkAppearance: selectedTab == .bluetooth
-                )
-                .padding(.bottom, 10)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            BluetoothRootView(manager: bluetoothManager)
+                .tabItem {
+                    Label("蓝牙", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .tag(AppTab.bluetooth)
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: shouldHideTabBar)
+        .tint(BLEPalette.accentBlue)
+        .preferredColorScheme(.dark)
     }
 }
 
