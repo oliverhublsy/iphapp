@@ -48,47 +48,50 @@ struct WeatherCardBackground: View {
         }
     }
 
-    // MARK: - 氛围底色渐变
+    // MARK: - 氛围底色渐变（提升层次与明度对比，稳稳浮在暗黑地图上方不被融没）
     private var baseGradient: some View {
         let colors: [Color]
         switch kind {
         case .clearDay:
             colors = [
-                Color(red: 0.11, green: 0.21, blue: 0.35),
-                Color(red: 0.16, green: 0.28, blue: 0.43)
+                Color(red: 0.14, green: 0.36, blue: 0.64),
+                Color(red: 0.22, green: 0.49, blue: 0.78)
             ]
         case .clearNight:
             colors = [
-                Color(red: 0.07, green: 0.10, blue: 0.19),
-                Color(red: 0.11, green: 0.14, blue: 0.26)
+                Color(red: 0.10, green: 0.16, blue: 0.34),
+                Color(red: 0.17, green: 0.24, blue: 0.46)
             ]
         case .cloudy:
             colors = [
-                Color(red: 0.12, green: 0.15, blue: 0.20),
-                Color(red: 0.17, green: 0.20, blue: 0.26)
+                Color(red: 0.18, green: 0.23, blue: 0.32),
+                Color(red: 0.27, green: 0.33, blue: 0.44)
             ]
         case .fog:
             colors = [
-                Color(red: 0.14, green: 0.16, blue: 0.19),
-                Color(red: 0.20, green: 0.22, blue: 0.26)
+                Color(red: 0.22, green: 0.26, blue: 0.32),
+                Color(red: 0.31, green: 0.36, blue: 0.43)
             ]
         case .rain:
             colors = [
-                Color(red: 0.08, green: 0.13, blue: 0.20),
-                Color(red: 0.11, green: 0.18, blue: 0.27)
+                Color(red: 0.11, green: 0.21, blue: 0.35),
+                Color(red: 0.16, green: 0.29, blue: 0.46)
             ]
         case .snow:
             colors = [
-                Color(red: 0.10, green: 0.15, blue: 0.24),
-                Color(red: 0.15, green: 0.21, blue: 0.33)
+                Color(red: 0.15, green: 0.24, blue: 0.40),
+                Color(red: 0.23, green: 0.34, blue: 0.52)
             ]
         case .thunderstorm:
             colors = [
-                Color(red: 0.09, green: 0.09, blue: 0.17),
-                Color(red: 0.14, green: 0.13, blue: 0.24)
+                Color(red: 0.14, green: 0.13, blue: 0.29),
+                Color(red: 0.22, green: 0.20, blue: 0.40)
             ]
         case .unknown:
-            colors = [BLEPalette.sectionCard, BLEPalette.sectionCard]
+            colors = [
+                Color(red: 0.13, green: 0.15, blue: 0.21),
+                Color(red: 0.18, green: 0.20, blue: 0.28)
+            ]
         }
 
         return LinearGradient(
@@ -357,14 +360,36 @@ struct WeatherCardBackground: View {
         }
     }
 
-    // MARK: - 晴天夜晚：闪烁星辰 + 偶尔划过温柔流星
+    // MARK: - 晴天夜晚：温柔月晕 + 闪烁星辰 + 偶尔划过流星
     private func drawClearNightScene(in context: inout GraphicsContext, size: CGSize, elapsed: TimeInterval) {
-        for i in 0..<20 {
+        // 右侧柔和月光辉晕
+        let moonCenter = CGPoint(x: size.width * 0.78, y: size.height * 0.28)
+        let moonGlowR = size.height * 0.95
+        context.fill(
+            Path(ellipseIn: CGRect(
+                x: moonCenter.x - moonGlowR,
+                y: moonCenter.y - moonGlowR,
+                width: moonGlowR * 2,
+                height: moonGlowR * 2
+            )),
+            with: .radialGradient(
+                Gradient(colors: [
+                    Color(red: 0.75, green: 0.86, blue: 1.0).opacity(0.28),
+                    Color(red: 0.55, green: 0.72, blue: 1.0).opacity(0.06),
+                    Color.clear
+                ]),
+                center: moonCenter,
+                startRadius: 2,
+                endRadius: moonGlowR
+            )
+        )
+
+        for i in 0..<24 {
             let seed = Double(i)
             let x = CGFloat(hash(seed * 4.3) * Double(size.width))
             let y = CGFloat(hash(seed * 8.1) * Double(size.height))
-            let twinkle = 0.22 + 0.58 * (0.5 + 0.5 * sin(elapsed * (1.8 + hash(seed * 2.7) * 2.2) + seed * 3.0))
-            let r = CGFloat(0.9 + hash(seed * 5.9) * 1.1)
+            let twinkle = 0.28 + 0.65 * (0.5 + 0.5 * sin(elapsed * (1.8 + hash(seed * 2.7) * 2.2) + seed * 3.0))
+            let r = CGFloat(1.0 + hash(seed * 5.9) * 1.2)
             context.fill(
                 Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
                 with: .color(Color.white.opacity(twinkle))

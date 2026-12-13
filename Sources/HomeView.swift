@@ -61,38 +61,7 @@ struct HomeView: View {
 
     var body: some View {
         ZStack {
-            // 1. 底层可自由拖动、双指缩放、显示当前位置的暗黑热力轨迹地图
-            HeatmapMapView(
-                trackManager: trackManager,
-                recenterTrigger: $recenterTrigger,
-                isFullscreen: isHeatmapFullscreen
-            )
-            .ignoresSafeArea()
-
-            // 背景模式下的柔和暗角压暗，确保前景卡片与文字层次清晰（绝不拦截地图触摸！）
-            if !isHeatmapFullscreen {
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.68), Color.black.opacity(0.0)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 150)
-
-                    Spacer()
-
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.0), Color.black.opacity(0.72)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 120)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-
-            // 2. 前景内容：背景模式 vs 全屏模式
+            // 前景内容严格处于安全区内（灵动岛下方、底部 Tab 栏上方），并位于地图 .background 之上
             if isHeatmapFullscreen {
                 fullscreenOverlayControls
                     .transition(.opacity)
@@ -101,7 +70,7 @@ struct HomeView: View {
                     .transition(.opacity)
             }
 
-            // 3. 轻量操作反馈 Toast
+            // 轻量操作反馈 Toast
             if let toast = trackManager.statusToast {
                 VStack {
                     Spacer()
@@ -121,12 +90,45 @@ struct HomeView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // 4. 彩带礼花动效层（不阻挡任何点击）
+            // 彩带礼花动效层（不阻挡任何点击）
             if let burst = confettiBurst {
                 ConfettiOverlayView(burst: burst)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // 底层地图与柔暗角严格位于 .background 层，永远在天气按钮之下且铺满全屏
+            ZStack {
+                HeatmapMapView(
+                    trackManager: trackManager,
+                    recenterTrigger: $recenterTrigger,
+                    isFullscreen: isHeatmapFullscreen
+                )
+
+                if !isHeatmapFullscreen && trackManager.mapStyle == .detailedMap {
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.58), Color.black.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 135)
+
+                        Spacer()
+
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.0), Color.black.opacity(0.64)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 110)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .ignoresSafeArea()
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isHeatmapFullscreen)
         .onAppear {
@@ -136,6 +138,11 @@ struct HomeView: View {
             now = Date()
             weatherManager.fetchOnceOnLaunch()
             trackManager.startIfNeeded()
+        }
+        .onChange(of: trackManager.currentLocation) { _, loc in
+            if let loc {
+                weatherManager.fetchWeatherOnceIfNeeded(using: loc)
+            }
         }
         .onReceive(timer) { date in
             now = date
@@ -188,14 +195,19 @@ struct HomeView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 16)
                 .background {
-                    WeatherCardBackground(kind: weatherManager.snapshot?.kind ?? .unknown)
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.7)
+                    // 不透明纯黑衬底 + 实时天气动效层，彻底隔离底层地图，绝不被地图串色或覆盖
+                    ZStack {
+                        Color.black
+                        WeatherCardBackground(kind: weatherManager.snapshot?.kind ?? .unknown)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 4)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                }
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
             }
             .buttonStyle(CardPressButtonStyle())
             .padding(.horizontal, 14)
@@ -204,7 +216,7 @@ struct HomeView: View {
             // 中间留白完全透传手势，可直接拖动、放大缩小背景轨迹热力图
             Spacer()
 
-            // 最底下一行：居中灰色 7 天循环倒计时 + 右下角低调的定位回中 / 全屏切换小按钮
+            // 最底下一行：居中灰色 7 天循环倒计时 + 左下角风格切换 + 右下角定位回中 / 全屏切换
             ZStack {
                 Text("倒计时 \(countdownText)")
                     .font(.footnote)
@@ -212,6 +224,23 @@ struct HomeView: View {
                     .foregroundStyle(BLEPalette.labelGray)
 
                 HStack(spacing: 8) {
+                    // 一键切换：当前暗黑地图风格 <-> 简约纯黑白色线路风格
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        trackManager.toggleMapStyle()
+                    } label: {
+                        Image(systemName: trackManager.mapStyle.systemImage)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.82))
+                            .frame(width: 30, height: 30)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Circle())
+                            .overlay {
+                                Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                            }
+                    }
+                    .buttonStyle(.plain)
+
                     Spacer()
 
                     Button {
@@ -220,7 +249,7 @@ struct HomeView: View {
                     } label: {
                         Image(systemName: "location.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.75))
+                            .foregroundStyle(Color.white.opacity(0.78))
                             .frame(width: 30, height: 30)
                             .background(.ultraThinMaterial)
                             .clipShape(Circle())
@@ -304,8 +333,8 @@ struct HomeView: View {
 
             Spacer()
 
-            // 底部悬浮工具胶囊（记录开关 / 定位回中 / 配色切换 / 导入 GPX / 清空）
-            HStack(spacing: 4) {
+            // 底部悬浮工具胶囊（记录开关 / 定位回中 / 地图与简约风切换 / 配色切换 / 导入 GPX / 清空）
+            HStack(spacing: 2) {
                 mapToolButton(
                     icon: trackManager.isRecording ? "pause.fill" : "record.circle",
                     label: trackManager.isRecording ? "记录中" : "已暂停",
@@ -314,19 +343,29 @@ struct HomeView: View {
                     trackManager.toggleRecording()
                 }
 
-                mapToolButton(icon: "location.fill", label: "当前位置", tint: BLEPalette.accentBlue) {
+                mapToolButton(icon: "location.fill", label: "位置", tint: BLEPalette.accentBlue) {
                     recenterTrigger += 1
                 }
 
                 mapToolButton(
-                    icon: "flame.fill",
-                    label: trackManager.theme.displayName,
-                    tint: trackManager.theme.previewColor
+                    icon: trackManager.mapStyle.systemImage,
+                    label: trackManager.mapStyle.displayName,
+                    tint: .white
                 ) {
-                    trackManager.cycleTheme()
+                    trackManager.toggleMapStyle()
                 }
 
-                mapToolButton(icon: "square.and.arrow.down", label: "导入GPX", tint: .white) {
+                if trackManager.mapStyle == .detailedMap {
+                    mapToolButton(
+                        icon: "flame.fill",
+                        label: trackManager.theme.displayName,
+                        tint: trackManager.theme.previewColor
+                    ) {
+                        trackManager.cycleTheme()
+                    }
+                }
+
+                mapToolButton(icon: "square.and.arrow.down", label: "GPX", tint: .white) {
                     showGPXImporter = true
                 }
 

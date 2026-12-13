@@ -54,6 +54,7 @@ final class WeatherManager: NSObject, ObservableObject {
 
     /// 保证本次 App 启动只读取一次定位与天气
     private var hasRequestedThisLaunch = false
+    private var hasFetchedFreshWeatherThisLaunch = false
     private var isWaitingForAuthorization = false
 
     override init() {
@@ -81,7 +82,15 @@ final class WeatherManager: NSObject, ObservableObject {
         }
     }
 
+    /// 复用地图已获取的定位坐标，确保本次启动必拉一次实时天气（避免两个定位器竞态）
+    func fetchWeatherOnceIfNeeded(using location: CLLocation) {
+        guard !hasFetchedFreshWeatherThisLaunch else { return }
+        hasFetchedFreshWeatherThisLaunch = true
+        fetchWeather(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+    }
+
     private func fetchWeather(latitude: Double, longitude: Double) {
+        hasFetchedFreshWeatherThisLaunch = true
         let urlString = String(
             format: "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&timezone=auto",
             latitude,

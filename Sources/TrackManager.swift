@@ -30,6 +30,28 @@ struct HeatSegment {
     let heatCount: Int
 }
 
+/// 地图背景显示风格
+enum MapBackdropStyle: String, CaseIterable, Identifiable, Codable {
+    case detailedMap    // 当前暗黑地图风格（街道、路网、建筑等 + 彩色热力轨迹）
+    case minimalLines   // 简约风格（纯黑底，隐藏建筑/地名，仅保留白色轨迹线路与当前位置）
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .detailedMap: return "地图风"
+        case .minimalLines: return "简约风"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .detailedMap: return "map.fill"
+        case .minimalLines: return "scribble.variable"
+        }
+    }
+}
+
 /// 直接参考 erik/hotpot (src/raster.rs) 的 4 套暗黑热力图配色方案
 enum HeatmapTheme: String, CaseIterable, Identifiable, Codable {
     case orange
@@ -143,11 +165,21 @@ final class TrackManager: NSObject, ObservableObject {
     @Published var statusToast: String?
 
     @AppStorage("heatmap_theme_v1") var themeRawValue: String = HeatmapTheme.orange.rawValue
+    @AppStorage("map_backdrop_style_v1") var mapStyleRawValue: String = MapBackdropStyle.detailedMap.rawValue
 
     var theme: HeatmapTheme {
         get { HeatmapTheme(rawValue: themeRawValue) ?? .orange }
         set {
             themeRawValue = newValue.rawValue
+            renderVersion += 1
+            objectWillChange.send()
+        }
+    }
+
+    var mapStyle: MapBackdropStyle {
+        get { MapBackdropStyle(rawValue: mapStyleRawValue) ?? .detailedMap }
+        set {
+            mapStyleRawValue = newValue.rawValue
             renderVersion += 1
             objectWillChange.send()
         }
@@ -208,6 +240,12 @@ final class TrackManager: NSObject, ObservableObject {
         let next = all[(currentIdx + 1) % all.count]
         theme = next
         showToast("配色：\(next.displayName)")
+    }
+
+    func toggleMapStyle() {
+        let next: MapBackdropStyle = (mapStyle == .detailedMap) ? .minimalLines : .detailedMap
+        mapStyle = next
+        showToast(next == .minimalLines ? "已切换为简约白线风格" : "已切换为暗黑地图风格")
     }
 
     func clearAllTracks() {

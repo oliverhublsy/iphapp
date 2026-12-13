@@ -1,16 +1,32 @@
 import SwiftUI
 import MapKit
 
+/// 简约模式下的纯黑全球遮罩层（盖住所有建筑、水系、地名标注，只保留纯黑底 + 白色轨迹线路 + 当前位置蓝点）
+final class MinimalBlackBackdropOverlay: NSObject, MKOverlay {
+    let boundingMapRect: MKMapRect = MKMapRect.world
+    let coordinate: CLLocationCoordinate2D = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+}
+
+final class MinimalBlackBackdropRenderer: MKOverlayRenderer {
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        let drawRect = rect(for: mapRect)
+        context.setFillColor(UIColor.black.cgColor)
+        context.fill(drawRect)
+    }
+}
+
 /// 热力轨迹地图覆盖层
 final class TrackHeatmapOverlay: NSObject, MKOverlay {
     let segments: [HeatSegment]
     let theme: HeatmapTheme
+    let isMinimalWhite: Bool
     let boundingMapRect: MKMapRect
     let coordinate: CLLocationCoordinate2D
 
-    init(segments: [HeatSegment], theme: HeatmapTheme) {
+    init(segments: [HeatSegment], theme: HeatmapTheme, isMinimalWhite: Bool) {
         self.segments = segments
         self.theme = theme
+        self.isMinimalWhite = isMinimalWhite
 
         if segments.isEmpty {
             self.boundingMapRect = MKMapRect.world
@@ -28,7 +44,6 @@ final class TrackHeatmapOverlay: NSObject, MKOverlay {
                 )
                 unionRect = unionRect.union(segRect)
             }
-            // 向外扩一点边距，防止高热度外发光在边缘被裁切
             let expanded = unionRect.insetBy(dx: -8000, dy: -8000)
             self.boundingMapRect = expanded
             self.coordinate = MKMapPoint(x: expanded.midX, y: expanded.midY).coordinate
@@ -37,7 +52,9 @@ final class TrackHeatmapOverlay: NSObject, MKOverlay {
     }
 }
 
-/// 热力轨迹自定义渲染器（参考 erik/hotpot：同一段路走过次数越多，颜色越深越亮、线宽越粗、发光越强）
+/// 热力轨迹自定义渲染器
+/// - 地图模式：使用 erik/hotpot 发光色带（走得越多越粗越炽热）
+/// - 简约模式：纯黑底上仅保留纯净白色轨迹线路（走得越多越粗越亮白）
 final class TrackHeatmapRenderer: MKOverlayRenderer {
     private let heatOverlay: TrackHeatmapOverlay
 
@@ -50,15 +67,15 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
         let segments = heatOverlay.segments
         guard !segments.isEmpty else { return }
 
-        // 1 屏幕 pt 对应的 mapRect 像素宽度
         let ptScale = 1.0 / max(zoomScale, 1e-6)
         let theme = heatOverlay.theme
+        let isMinimalWhite = heatOverlay.isMinimalWhite
 
         context.saveGState()
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
-        // 第一遍：外层柔光晕（Glow），重复走过的路线散发更浓郁的夜光晕
+        // 第一遍：柔光外晕
         for seg in segments {
             let mp1 = MKMapPoint(seg.start)
             let mp2 = MKMapPoint(seg.end)
@@ -74,11 +91,11 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
             let p2 = point(for: mp2)
 
             let heatNorm = min(1.0, log(Double(max(1, seg.heatCount))) / log(25.0))
-            let glowWidth = CGFloat(5.0 + heatNorm * 9.5) * ptScale
-            let glowAlpha = CGFloat(0.16 + heatNorm * 0.24)
-            let color = theme.uiColor(forHeat: seg.heatCount).withAlphaComponent(glowAlpha)
+            let glowWidth = CGFloat((isMinimalWhite ? 4.5 : 5.0) + heatNorm * (isMinimalWhite ? 7.5 : 9.5)) * ptScale
+            let glowAlpha = CGFloat((isMinimalWhite ? 0.14 : 0.16) + heatNorm * 0.24)
+            let baseColor = isMinimalWhite ? UIColor.white : theme.uiColor(forHeat: seg.heatCount)
 
-            context.setStrokeColor(color.cgColor)
+            context.setStrokeColor(baseColor.withAlphaComponent(glowAlpha).cgColor)
             context.setLineWidth(glowWidth)
             context.beginPath()
             context.move(to: p1)
@@ -86,7 +103,7 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
             context.strokePath()
         }
 
-        // 第二遍：核心高饱和轨迹线（经过次数越多，线条越粗、颜色越炽热深邃）
+        // 第二遍：核心线路（同一段路经过次数越多，线宽越粗、颜色越实越亮）
         for seg in segments {
             let mp1 = MKMapPoint(seg.start)
             let mp2 = MKMapPoint(seg.end)
@@ -103,10 +120,10 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
 
             let heatNorm = min(1.0, log(Double(max(1, seg.heatCount))) / log(25.0))
             let coreWidth = CGFloat(2.0 + heatNorm * 4.4) * ptScale
-            let coreAlpha = CGFloat(0.72 + heatNorm * 0.28)
-            let color = theme.uiColor(forHeat: seg.heatCount).withAlphaComponent(coreAlpha)
+            let coreAlpha = CGFloat((isMinimalWhite ? 0.62 : 0.72) + heatNorm * (isMinimalWhite ? 0.38 : 0.28))
+            let baseColor = isMinimalWhite ? UIColor.white : theme.uiColor(forHeat: seg.heatCount)
 
-            context.setStrokeColor(color.cgColor)
+            context.setStrokeColor(baseColor.withAlphaComponent(coreAlpha).cgColor)
             context.setLineWidth(coreWidth)
             context.beginPath()
             context.move(to: p1)
@@ -118,7 +135,7 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
     }
 }
 
-/// 原生暗黑可交互轨迹热力图（支持单指移动、双指缩放、实时显示当前所在位置）
+/// 原生暗黑可交互轨迹热力图（支持「暗黑地图风」与「极简纯黑+白色线路风」两种背景）
 struct HeatmapMapView: UIViewRepresentable {
     @ObservedObject var trackManager: TrackManager
     @Binding var recenterTrigger: Int
@@ -132,8 +149,8 @@ struct HeatmapMapView: UIViewRepresentable {
         let mapView = MKMapView(frame: .zero)
         mapView.delegate = context.coordinator
         mapView.overrideUserInterfaceStyle = .dark
+        mapView.backgroundColor = .black
 
-        // 暗黑静谧路网风格（类 CartoDB DarkMatter），隐藏杂乱商铺标注突出热力轨迹
         let config = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         config.pointOfInterestFilter = .excludingAll
         config.showsTraffic = false
@@ -153,7 +170,7 @@ struct HeatmapMapView: UIViewRepresentable {
     func updateUIView(_ mapView: MKMapView, context: Context) {
         let coordinator = context.coordinator
 
-        // 首次拿到用户位置时自动定位到当前位置（之后允许用户自由拖动缩放，不强行抢回镜头）
+        // 首次拿到用户位置时自动定位到当前位置
         if !coordinator.hasCenteredOnce, let loc = trackManager.currentLocation {
             coordinator.hasCenteredOnce = true
             let displayCoord = ChinaCoordConverter.toMapDisplayCoordinate(
@@ -168,7 +185,7 @@ struct HeatmapMapView: UIViewRepresentable {
             mapView.setRegion(region, animated: false)
         }
 
-        // 用户手动点「回到当前位置」按钮时平滑飞回
+        // 用户点「当前位置」时平滑飞回
         if coordinator.lastRecenterTrigger != recenterTrigger {
             coordinator.lastRecenterTrigger = recenterTrigger
             let targetCoord: CLLocationCoordinate2D?
@@ -192,16 +209,38 @@ struct HeatmapMapView: UIViewRepresentable {
             }
         }
 
-        // 轨迹或配色有更新时刷新热力图层
-        if coordinator.lastRenderVersion != trackManager.renderVersion {
+        // 轨迹、配色或背景风格变化时刷新图层
+        if coordinator.lastRenderVersion != trackManager.renderVersion
+            || coordinator.lastStyle != trackManager.mapStyle {
             coordinator.lastRenderVersion = trackManager.renderVersion
+            coordinator.lastStyle = trackManager.mapStyle
+
             mapView.removeOverlays(mapView.overlays)
-            if !trackManager.heatSegments.isEmpty {
-                let overlay = TrackHeatmapOverlay(
-                    segments: trackManager.heatSegments,
-                    theme: trackManager.theme
-                )
-                mapView.addOverlay(overlay, level: .aboveRoads)
+
+            let isMinimal = (trackManager.mapStyle == .minimalLines)
+            if isMinimal {
+                // 简约风格：先盖一层纯黑底遮住所有建筑/文字/地名，再叠加纯净白色轨迹线（用户当前位置蓝点仍在最顶层）
+                let blackBackdrop = MinimalBlackBackdropOverlay()
+                mapView.addOverlay(blackBackdrop, level: .aboveLabels)
+
+                if !trackManager.heatSegments.isEmpty {
+                    let lineOverlay = TrackHeatmapOverlay(
+                        segments: trackManager.heatSegments,
+                        theme: trackManager.theme,
+                        isMinimalWhite: true
+                    )
+                    mapView.addOverlay(lineOverlay, level: .aboveLabels)
+                }
+            } else {
+                // 地图风格：保留暗黑地图底图 + 彩色热力轨迹
+                if !trackManager.heatSegments.isEmpty {
+                    let heatOverlay = TrackHeatmapOverlay(
+                        segments: trackManager.heatSegments,
+                        theme: trackManager.theme,
+                        isMinimalWhite: false
+                    )
+                    mapView.addOverlay(heatOverlay, level: .aboveRoads)
+                }
             }
         }
     }
@@ -210,8 +249,12 @@ struct HeatmapMapView: UIViewRepresentable {
         var hasCenteredOnce = false
         var lastRecenterTrigger = 0
         var lastRenderVersion = -1
+        var lastStyle: MapBackdropStyle? = nil
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let blackOverlay = overlay as? MinimalBlackBackdropOverlay {
+                return MinimalBlackBackdropRenderer(overlay: blackOverlay)
+            }
             if let heatOverlay = overlay as? TrackHeatmapOverlay {
                 return TrackHeatmapRenderer(overlay: heatOverlay)
             }
