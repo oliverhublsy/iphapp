@@ -79,14 +79,27 @@ struct HomeView: View {
 
     private func openNeteaseMusic() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        guard let url = URL(string: "orpheus://") else { return }
+        // 方案 B：优先使用网易云小组件私人漫游/FM 协议，失败时依次兜底
+        openFirstAvailableURL([
+            "orpheuswidget://radio",
+            "orpheus://radio",
+            "orpheus://"
+        ])
+    }
+
+    private func openFirstAvailableURL(_ candidates: [String]) {
+        guard let first = candidates.first, let url = URL(string: first) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            showOpenFailedAlert = true
+            return
+        }
+
         UIApplication.shared.open(url, options: [:]) { success in
             DispatchQueue.main.async {
                 if success {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 } else {
-                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                    showOpenFailedAlert = true
+                    self.openFirstAvailableURL(Array(candidates.dropFirst()))
                 }
             }
         }
