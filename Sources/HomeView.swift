@@ -5,6 +5,8 @@ import UIKit
 /// - 第一行：与蓝牙设备行同款结构的深灰蓝卡片，只保留「下班听歌」四个字，点击绽放彩带并直达网易云私人漫游
 /// - 最底下一行：灰色小字 7 天循环倒计时（满 7 天自动重新计时）
 struct HomeView: View {
+    @ObservedObject var weatherManager: WeatherManager
+
     private let sevenDaysSeconds = 7 * 24 * 60 * 60
     @AppStorage("seven_day_origin_timestamp") private var originTimestamp: Double = 0
     @State private var now = Date()
@@ -38,7 +40,7 @@ struct HomeView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // 第一行：与蓝牙设备卡片完全一致的结构和字体，只保留「下班听歌」四个字
+                // 第一行：实时天气动态背景卡片，左侧「下班听歌」，右侧浅色当前摄氏度
                 Button {
                     triggerOffWorkMusic()
                 } label: {
@@ -46,11 +48,27 @@ struct HomeView: View {
                         Text("下班听歌")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
+
                         Spacer()
+
+                        if let tempText = weatherManager.snapshot?.formattedTemperature {
+                            Text(tempText)
+                                .font(.system(size: 14, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.white.opacity(0.62))
+                                .shadow(color: .black.opacity(0.25), radius: 2, x: 0, y: 1)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 16)
-                    .background(BLEPalette.sectionCard)
+                    .background {
+                        WeatherCardBackground(kind: weatherManager.snapshot?.kind ?? .unknown)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 0.7)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(CardPressButtonStyle())
@@ -79,6 +97,7 @@ struct HomeView: View {
                 originTimestamp = Date().timeIntervalSince1970
             }
             now = Date()
+            weatherManager.fetchOnceOnLaunch()
         }
         .onReceive(timer) { date in
             now = date
