@@ -9,6 +9,7 @@ struct ContentView: View {
     @StateObject private var bluetoothManager = BluetoothManager()
     @StateObject private var weatherManager = WeatherManager()
     @StateObject private var trackManager = TrackManager()
+    @StateObject private var roadManager = MinimalRoadNetworkManager()
 
     @State private var selectedTab: AppTab = .home
     @State private var isHeatmapFullscreen = false
@@ -20,6 +21,7 @@ struct ContentView: View {
             HomeView(
                 weatherManager: weatherManager,
                 trackManager: trackManager,
+                roadManager: roadManager,
                 isHeatmapFullscreen: $isHeatmapFullscreen
             )
             .toolbar(isHeatmapFullscreen ? .hidden : .visible, for: .tabBar)

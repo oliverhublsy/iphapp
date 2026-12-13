@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct HomeView: View {
     @ObservedObject var weatherManager: WeatherManager
     @ObservedObject var trackManager: TrackManager
+    @ObservedObject var roadManager: MinimalRoadNetworkManager
     @Binding var isHeatmapFullscreen: Bool
 
     private let sevenDaysSeconds = 7 * 24 * 60 * 60
@@ -103,6 +104,7 @@ struct HomeView: View {
             ZStack {
                 HeatmapMapView(
                     trackManager: trackManager,
+                    roadManager: roadManager,
                     recenterTrigger: $recenterTrigger,
                     isFullscreen: isHeatmapFullscreen
                 )

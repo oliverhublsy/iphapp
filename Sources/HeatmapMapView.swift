@@ -1,21 +1,133 @@
 import SwiftUI
 import MapKit
 
-/// 简约模式下的纯黑全球遮罩层（盖住所有建筑、水系、地名标注，只保留纯黑底 + 白色轨迹线路 + 当前位置蓝点）
+/// 简约模式下的纯黑全球遮罩层（有路网矢量时 100% 纯黑遮住建筑/标注；加载中用极暗黑纱兜底不黑屏）
 final class MinimalBlackBackdropOverlay: NSObject, MKOverlay {
+    let alpha: CGFloat
     let boundingMapRect: MKMapRect = MKMapRect.world
     let coordinate: CLLocationCoordinate2D = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+
+    init(alpha: CGFloat) {
+        self.alpha = alpha
+        super.init()
+    }
 }
 
 final class MinimalBlackBackdropRenderer: MKOverlayRenderer {
+    private let backdrop: MinimalBlackBackdropOverlay
+
+    init(overlay: MinimalBlackBackdropOverlay) {
+        self.backdrop = overlay
+        super.init(overlay: overlay)
+    }
+
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let drawRect = rect(for: mapRect)
-        context.setFillColor(UIColor.black.cgColor)
+        context.setFillColor(UIColor.black.withAlphaComponent(backdrop.alpha).cgColor)
         context.fill(drawRect)
     }
 }
 
-/// 热力轨迹地图覆盖层
+/// 简约模式下的未走过道路矢量层（用极浅灰色细线勾勒真实城市道路，无建筑无文字）
+final class MinimalRoadNetworkOverlay: NSObject, MKOverlay {
+    struct PreparedRoad {
+        let tier: Int
+        let points: [MKMapPoint]
+        let bounds: MKMapRect
+    }
+
+    let preparedRoads: [PreparedRoad]
+    let boundingMapRect: MKMapRect = MKMapRect.world
+    let coordinate: CLLocationCoordinate2D = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+
+    init(roads: [MinimalRoadWay]) {
+        self.preparedRoads = roads.compactMap { way in
+            guard way.coords.count >= 2 else { return nil }
+            let pts = way.coords.map {
+                MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon))
+            }
+            var minX = Double.greatestFiniteMagnitude
+            var minY = Double.greatestFiniteMagnitude
+            var maxX = -Double.greatestFiniteMagnitude
+            var maxY = -Double.greatestFiniteMagnitude
+            for p in pts {
+                if p.x < minX { minX = p.x }
+                if p.y < minY { minY = p.y }
+                if p.x > maxX { maxX = p.x }
+                if p.y > maxY { maxY = p.y }
+            }
+            let bounds = MKMapRect(
+                x: minX - 200,
+                y: minY - 200,
+                width: max(maxX - minX, 1) + 400,
+                height: max(maxY - minY, 1) + 400
+            )
+            return PreparedRoad(tier: way.tier, points: pts, bounds: bounds)
+        }
+        super.init()
+    }
+}
+
+final class MinimalRoadNetworkRenderer: MKOverlayRenderer {
+    private let roadOverlay: MinimalRoadNetworkOverlay
+
+    init(overlay: MinimalRoadNetworkOverlay) {
+        self.roadOverlay = overlay
+        super.init(overlay: overlay)
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        let roads = roadOverlay.preparedRoads
+        guard !roads.isEmpty else { return }
+
+        let ptScale = 1.0 / max(zoomScale, 1e-6)
+        // 极远视角时隐藏最细的社区小道，保持画面干净利落
+        let hideTinyStreets = zoomScale < 0.012
+
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+
+        for road in roads {
+            if hideTinyStreets && road.tier == 2 { continue }
+            if !mapRect.intersects(road.bounds) { continue }
+
+            let alpha: CGFloat
+            let widthPt: CGFloat
+            switch road.tier {
+            case 0:
+                // 主干道 / 高速：略清晰一点的浅灰
+                alpha = 0.24
+                widthPt = 1.75
+            case 1:
+                // 次干道 / 支路：柔和浅灰
+                alpha = 0.15
+                widthPt = 1.15
+            default:
+                // 社区街道 / 步行道：极浅灰
+                alpha = 0.09
+                widthPt = 0.75
+            }
+
+            context.setStrokeColor(UIColor.white.withAlphaComponent(alpha).cgColor)
+            context.setLineWidth(widthPt * ptScale)
+            context.beginPath()
+            for (idx, mp) in road.points.enumerated() {
+                let cgPt = point(for: mp)
+                if idx == 0 {
+                    context.move(to: cgPt)
+                } else {
+                    context.addLine(to: cgPt)
+                }
+            }
+            context.strokePath()
+        }
+
+        context.restoreGState()
+    }
+}
+
+/// 热力轨迹地图覆盖层（走过的路）
 final class TrackHeatmapOverlay: NSObject, MKOverlay {
     let segments: [HeatSegment]
     let theme: HeatmapTheme
@@ -54,7 +166,7 @@ final class TrackHeatmapOverlay: NSObject, MKOverlay {
 
 /// 热力轨迹自定义渲染器
 /// - 地图模式：使用 erik/hotpot 发光色带（走得越多越粗越炽热）
-/// - 简约模式：纯黑底上仅保留纯净白色轨迹线路（走得越多越粗越亮白）
+/// - 简约模式：在纯黑底+极浅灰路网上，用纯净发光白色高亮显示已走过的路（越常走越粗越亮白）
 final class TrackHeatmapRenderer: MKOverlayRenderer {
     private let heatOverlay: TrackHeatmapOverlay
 
@@ -91,8 +203,8 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
             let p2 = point(for: mp2)
 
             let heatNorm = min(1.0, log(Double(max(1, seg.heatCount))) / log(25.0))
-            let glowWidth = CGFloat((isMinimalWhite ? 4.5 : 5.0) + heatNorm * (isMinimalWhite ? 7.5 : 9.5)) * ptScale
-            let glowAlpha = CGFloat((isMinimalWhite ? 0.14 : 0.16) + heatNorm * 0.24)
+            let glowWidth = CGFloat((isMinimalWhite ? 5.0 : 5.0) + heatNorm * (isMinimalWhite ? 8.0 : 9.5)) * ptScale
+            let glowAlpha = CGFloat((isMinimalWhite ? 0.18 : 0.16) + heatNorm * 0.26)
             let baseColor = isMinimalWhite ? UIColor.white : theme.uiColor(forHeat: seg.heatCount)
 
             context.setStrokeColor(baseColor.withAlphaComponent(glowAlpha).cgColor)
@@ -119,8 +231,8 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
             let p2 = point(for: mp2)
 
             let heatNorm = min(1.0, log(Double(max(1, seg.heatCount))) / log(25.0))
-            let coreWidth = CGFloat(2.0 + heatNorm * 4.4) * ptScale
-            let coreAlpha = CGFloat((isMinimalWhite ? 0.62 : 0.72) + heatNorm * (isMinimalWhite ? 0.38 : 0.28))
+            let coreWidth = CGFloat(2.2 + heatNorm * 4.4) * ptScale
+            let coreAlpha = CGFloat((isMinimalWhite ? 0.78 : 0.72) + heatNorm * (isMinimalWhite ? 0.22 : 0.28))
             let baseColor = isMinimalWhite ? UIColor.white : theme.uiColor(forHeat: seg.heatCount)
 
             context.setStrokeColor(baseColor.withAlphaComponent(coreAlpha).cgColor)
@@ -135,14 +247,17 @@ final class TrackHeatmapRenderer: MKOverlayRenderer {
     }
 }
 
-/// 原生暗黑可交互轨迹热力图（支持「暗黑地图风」与「极简纯黑+白色线路风」两种背景）
+/// 原生暗黑可交互轨迹热力图
+/// - 地图风：暗黑静谧路网底图 + erik/hotpot 彩色发光热力轨迹
+/// - 简约风：纯黑背景 + 极浅灰色未走过真实道路 + 纯白高亮已走过轨迹（无建筑/文字）
 struct HeatmapMapView: UIViewRepresentable {
     @ObservedObject var trackManager: TrackManager
+    @ObservedObject var roadManager: MinimalRoadNetworkManager
     @Binding var recenterTrigger: Int
     var isFullscreen: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(trackManager: trackManager, roadManager: roadManager)
     }
 
     func makeUIView(context: Context) -> MKMapView {
@@ -183,6 +298,13 @@ struct HeatmapMapView: UIViewRepresentable {
                 longitudinalMeters: 1600
             )
             mapView.setRegion(region, animated: false)
+
+            if trackManager.mapStyle == .minimalLines {
+                roadManager.fetchRoadsIfNeeded(
+                    around: displayCoord,
+                    spanLatDelta: region.span.latitudeDelta
+                )
+            }
         }
 
         // 用户点「当前位置」时平滑飞回
@@ -209,20 +331,41 @@ struct HeatmapMapView: UIViewRepresentable {
             }
         }
 
-        // 轨迹、配色或背景风格变化时刷新图层
+        // 当用户切到简约风时，立刻按当前地图视野拉取极浅灰道路线网
+        if coordinator.lastStyle != trackManager.mapStyle && trackManager.mapStyle == .minimalLines {
+            let center = mapView.region.center
+            if abs(center.latitude) > 0.01 || abs(center.longitude) > 0.01 {
+                roadManager.fetchRoadsIfNeeded(
+                    around: center,
+                    spanLatDelta: mapView.region.span.latitudeDelta
+                )
+            }
+        }
+
+        // 轨迹、配色、简约路网数据或背景风格变化时刷新覆盖层
         if coordinator.lastRenderVersion != trackManager.renderVersion
-            || coordinator.lastStyle != trackManager.mapStyle {
+            || coordinator.lastStyle != trackManager.mapStyle
+            || coordinator.lastRoadsVersion != roadManager.roadsVersion {
             coordinator.lastRenderVersion = trackManager.renderVersion
             coordinator.lastStyle = trackManager.mapStyle
+            coordinator.lastRoadsVersion = roadManager.roadsVersion
 
             mapView.removeOverlays(mapView.overlays)
 
             let isMinimal = (trackManager.mapStyle == .minimalLines)
             if isMinimal {
-                // 简约风格：先盖一层纯黑底遮住所有建筑/文字/地名，再叠加纯净白色轨迹线（用户当前位置蓝点仍在最顶层）
-                let blackBackdrop = MinimalBlackBackdropOverlay()
+                let hasVectorRoads = !roadManager.roads.isEmpty
+                // 有矢量路网时用 100% 纯黑彻底隐去建筑和标注；拉取中/离线时用 0.72 暗黑纱兜底不黑屏
+                let blackBackdrop = MinimalBlackBackdropOverlay(alpha: hasVectorRoads ? 1.0 : 0.72)
                 mapView.addOverlay(blackBackdrop, level: .aboveLabels)
 
+                // 中层：极浅灰色未走过真实道路线网
+                if hasVectorRoads {
+                    let roadOverlay = MinimalRoadNetworkOverlay(roads: roadManager.roads)
+                    mapView.addOverlay(roadOverlay, level: .aboveLabels)
+                }
+
+                // 顶层：纯净白色已走过足迹轨迹（越常走越粗越亮白）
                 if !trackManager.heatSegments.isEmpty {
                     let lineOverlay = TrackHeatmapOverlay(
                         segments: trackManager.heatSegments,
@@ -232,7 +375,7 @@ struct HeatmapMapView: UIViewRepresentable {
                     mapView.addOverlay(lineOverlay, level: .aboveLabels)
                 }
             } else {
-                // 地图风格：保留暗黑地图底图 + 彩色热力轨迹
+                // 地图风：暗黑静谧底图 + erik/hotpot 彩色发光热力轨迹
                 if !trackManager.heatSegments.isEmpty {
                     let heatOverlay = TrackHeatmapOverlay(
                         segments: trackManager.heatSegments,
@@ -246,14 +389,36 @@ struct HeatmapMapView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
+        let trackManager: TrackManager
+        let roadManager: MinimalRoadNetworkManager
+
         var hasCenteredOnce = false
         var lastRecenterTrigger = 0
         var lastRenderVersion = -1
+        var lastRoadsVersion = -1
         var lastStyle: MapBackdropStyle? = nil
+
+        init(trackManager: TrackManager, roadManager: MinimalRoadNetworkManager) {
+            self.trackManager = trackManager
+            self.roadManager = roadManager
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard trackManager.mapStyle == .minimalLines else { return }
+            let center = mapView.region.center
+            guard abs(center.latitude) > 0.01 || abs(center.longitude) > 0.01 else { return }
+            roadManager.fetchRoadsIfNeeded(
+                around: center,
+                spanLatDelta: mapView.region.span.latitudeDelta
+            )
+        }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let blackOverlay = overlay as? MinimalBlackBackdropOverlay {
                 return MinimalBlackBackdropRenderer(overlay: blackOverlay)
+            }
+            if let roadOverlay = overlay as? MinimalRoadNetworkOverlay {
+                return MinimalRoadNetworkRenderer(overlay: roadOverlay)
             }
             if let heatOverlay = overlay as? TrackHeatmapOverlay {
                 return TrackHeatmapRenderer(overlay: heatOverlay)
