@@ -27,7 +27,13 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>用于扫描、连接和调试附近的蓝牙 BLE 设备</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>用于打开应用时获取一次当前位置的实时天气和温度，展示在“下班听歌”背景中</string>
+	<string>用于获取当前位置的实时天气、显示您在地图上的位置并记录个人足迹热力图</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>orpheus</string>
