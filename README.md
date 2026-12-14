@@ -1,34 +1,75 @@
 # HelloiPhone — 不用 Mac 也能做的 iOS 原生 SwiftUI App
 
-整条链路：
+整条链路（推荐 SideStore 手机端自动签名与源更新）：
 
 ```
 Windows（写 SwiftUI 代码）
-   │  git push
+   │  git push origin main
    ▼
-GitHub Actions（云端 macOS + Xcode 编译，产出“未签名 IPA”）
-   │  下载构建产物
+GitHub Actions（云端 macOS + Xcode 编译未签名 IPA）
+   │  自动发布 GitHub Release + 更新 source 分支的 apps.json
    ▼
-Windows 上的 Sideloadly（用免费 Apple ID 签名）
-   │  USB 数据线
-   ▼
-iPhone（安装运行真正的原生 App）
+iPhone 上的 SideStore（订阅源，一键安装 / 更新 + 快捷指令每日自动续签）
 ```
+
+> 也保留了传统的 Sideloadly（Windows 数据线签名）方式作为备选，见下方说明。
 
 ## 项目结构
 
 | 路径 | 说明 |
 |---|---|
 | `Sources/HelloiPhoneApp.swift` | App 入口（`@main`） |
-| `Sources/ContentView.swift` | 主界面：计数器 + 触感反馈 + 设备信息 |
+| `Sources/ContentView.swift` | 主界面 |
 | `Sources/Assets.xcassets` | App 图标 |
-| `Support/Info.plist` | App 配置 |
+| `Support/Info.plist` | App 配置与权限说明 |
 | `project.yml` | XcodeGen 配置，云端据此自动生成 `.xcodeproj`（Windows 上不用手写工程文件） |
-| `.github/workflows/build-ipa.yml` | GitHub Actions：在 macOS 上编译并打包 `HelloiPhone.ipa` |
+| `.github/workflows/build-ipa.yml` | GitHub Actions：编译 `HelloiPhone.ipa`，发布 Release 并生成 SideStore 源 `apps.json` |
+| `.github/scripts/generate_sidestore_source.py` | 生成 / 更新 SideStore 源清单 `apps.json`（自动保留最近 10 个版本） |
 
 ---
 
-## 第 1 步：在 Windows 上准备软件（只需做一次）
+## 推荐方案：SideStore 手机端更新与自动续签
+
+### 1. 首次准备（只需用一次电脑）
+
+1. 按 [SideStore 官方文档](https://docs.sidestore.io/) 在 iPhone 上安装 SideStore，并用电脑生成一次配对文件（Pairing File）导入 SideStore。
+2. 在 iPhone 上开启**开发者模式**（设置 → 隐私与安全性 → 开发者模式）并信任你的免费 Apple ID 证书（设置 → 通用 → VPN 与设备管理）。
+3. **如果你之前用 Sideloadly 装过本 App**：SideStore 签名会生成带新 Team ID 的 Bundle ID，在系统里算两个 App。首次用 SideStore 安装前，建议先导出重要本地数据（如足迹轨迹），再删除旧版本。
+
+### 2. 配置本地回环 VPN（优先复用 Shadowrocket，避免 VPN 冲突）
+
+iOS 同一时间只能启用一个 VPN。如果手机已安装 **Shadowrocket**，可直接复用它代替 StosVPN / LocalDevVPN：
+
+1. 打开 **Shadowrocket** → **设置** → **其它** → 开启 **包含路由 10.7.0.1/32**，然后断开并重新连接。
+2. 打开 **SideStore** → **设置** → **连接配置（Connection Config）** → 关闭 **Use Local VPN**，将设备 IP / Endpoint 设为 `10.7.0.1`（不同版本选项名称可能略有差异）。
+3. 在 SideStore 中刷新或安装 App 时，保持 Shadowrocket 处于已连接状态。
+
+> 如果 Shadowrocket 回环不通，可退回使用 StosVPN / LocalDevVPN，仅在刷新时临时切换过去。
+
+### 3. 在 SideStore 中添加本仓库更新源
+
+打开 SideStore → **Sources（源）** → 右上角 **+**，添加以下源地址：
+
+```text
+https://raw.githubusercontent.com/oliverhublsy/iphapp/source/apps.json
+```
+
+添加后，即可在 SideStore 中直接看到 **XiaoO**，点 **FREE / GET** 安装；以后每次 `git push origin main` 编译完成后，在 SideStore 里直接点 **UPDATE** 即可升级到最新版本（版本号自动递增为 `1.0.<run_number>`）。
+
+### 4. 配置快捷指令每日自动刷新（防 7 天过期）
+
+打开 iPhone 自带的 **快捷指令（Shortcuts）** → **自动化** → 新建个人自动化：
+
+- **触发条件**：例如每天凌晨 03:00（或「充电时」），选择 **立即运行**。
+- **执行操作**：
+  1. （可选）**设置 VPN**：连接 Shadowrocket（或 StosVPN）。
+  2. **SideStore** → **Refresh All Apps（刷新所有 App）**。
+
+---
+
+## 备选方案：Sideloadly 数据线签名（传统流程）
+
+### 第 1 步：在 Windows 上准备软件（只需做一次）
 
 1. **Git**：已安装。
 2. **GitHub 账号**：https://github.com 。
