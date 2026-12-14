@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.18",
+          "buildVersion": "18",
+          "date": "2026-12-14T14:14:48Z",
+          "localizedDescription": "Add Track tab with map background and Apple Watch launcher on Home",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-18/HelloiPhone.ipa",
+          "size": 592540,
+          "sha256": "774c03f47cd0a91bd4824919871132d7d138a2a2d9019a7c9f12c590b256191c",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.17",
           "buildVersion": "17",
           "date": "2026-12-14T13:00:24Z",
