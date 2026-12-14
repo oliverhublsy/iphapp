@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.23",
+          "buildVersion": "23",
+          "date": "2026-12-14T15:36:24Z",
+          "localizedDescription": "Update PROJECT_SYNC.md with latest architecture, features, CI runner, and SideStore setup",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-23/HelloiPhone.ipa",
+          "size": 712113,
+          "sha256": "831f1e2f245f2c71624d1c3c7f2985948d2e5332328fcd08d13ca43c31f37cec",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.22",
           "buildVersion": "22",
           "date": "2026-12-14T15:16:01Z",
