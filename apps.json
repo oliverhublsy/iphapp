@@ -1,0 +1,43 @@
+{
+  "name": "XiaoO Source",
+  "identifier": "com.oliverhublsy.iphapp.source",
+  "subtitle": "XiaoO 自动构建源（GitHub Actions）",
+  "description": "由 GitHub Actions 自动编译并发布的 XiaoO iOS 应用更新源，供 SideStore / AltStore 订阅更新。",
+  "iconURL": "https://raw.githubusercontent.com/oliverhublsy/iphapp/source/AppIcon.png",
+  "website": "https://github.com/oliverhublsy/iphapp",
+  "tintColor": "#0A84FF",
+  "apps": [
+    {
+      "name": "XiaoO",
+      "bundleIdentifier": "com.example.helloiphone",
+      "developerName": "oliverhublsy",
+      "subtitle": "个人 SwiftUI 工具（足迹热力图、实时天气、蓝牙 BLE）",
+      "localizedDescription": "XiaoO 是使用 SwiftUI 开发的个人 iPhone 应用，支持足迹热力图记录、实时天气卡片与蓝牙 BLE 设备调试。\n\n每次推送到 main 分支后由 GitHub Actions 自动编译并发布到此源。",
+      "iconURL": "https://raw.githubusercontent.com/oliverhublsy/iphapp/source/AppIcon.png",
+      "tintColor": "#0A84FF",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.0.16",
+          "buildVersion": "16",
+          "date": "2026-12-14T06:27:24Z",
+          "localizedDescription": "Add SideStore source auto-release workflow",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-16/HelloiPhone.ipa",
+          "size": 552213,
+          "sha256": "2cdc1a40b917433d45005eebbb911f55efb044fa75864eae0bae9f42eb23f2c3",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "用于扫描、连接和调试附近的蓝牙 BLE 设备",
+          "NSBluetoothPeripheralUsageDescription": "用于扫描、连接和调试附近的蓝牙 BLE 设备",
+          "NSLocationWhenInUseUsageDescription": "用于获取当前位置的实时天气、显示您在地图上的位置并记录个人足迹热力图",
+          "NSLocationAlwaysAndWhenInUseUsageDescription": "用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹"
+        }
+      }
+    }
+  ],
+  "news": []
+}
