@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.22",
+          "buildVersion": "22",
+          "date": "2026-12-14T15:16:01Z",
+          "localizedDescription": "Replace honeycomb launcher with interactive autonomous sheep pasture home background",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-22/HelloiPhone.ipa",
+          "size": 712113,
+          "sha256": "fb94f71586918685897e2bcc2633ac86519d771e12fde8ef43481f235336f832",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.21",
           "buildVersion": "21",
           "date": "2026-12-14T14:57:03Z",
