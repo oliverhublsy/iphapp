@@ -33,9 +33,9 @@ iPhone 端 SideStore（订阅仓库源，一键安装/更新 + 快捷指令每�
 | `project.yml` | XcodeGen 配置，云端 macOS 据此生成 `HelloiPhone.xcodeproj`（`CODE_SIGNING_ALLOWED=NO`） |
 | `Support/Info.plist` | App 信息与权限声明：蓝牙 BLE、前台定位、后台持续定位（`UIBackgroundModes: location`）、URL Schemes |
 | `Sources/HelloiPhoneApp.swift` | `@main` 入口 |
-| `Sources/ContentView.swift` | 主界面 Tab 容器（首页 / 轨迹 / 蓝牙） |
-| `Sources/HomeView.swift` | 首页：实时天气「下班听歌」卡片 + Apple Watch 表盘启动器 + 7 天倒计时 |
-| `Sources/WatchLauncherView.swift` | Apple Watch 风格六边形蜂窝表盘（37 槽位，拖动球面鱼眼放大 + 磁吸居中） |
+| `Sources/ContentView.swift` | 主界面 Tab 容器（首页 / 蓝牙 / 轨迹） |
+| `Sources/HomeView.swift` | 首页：实时天气「下班听歌」卡片 + 全屏互动小羊牧场背景 + 7 天倒计时 |
+| `Sources/SheepPastureView.swift` | 60Hz 俯视微缩黏土风自主意识小羊牧场（吃草/睡觉/洗澡/打架/被戳暴怒冲撞/抚摸/拖拽） |
 | `Sources/TrackView.swift` | 轨迹 Tab：暗黑足迹热力图 / 极简白线矢量路网 + 全屏切换 + GPX 导入与控制 |
 | `Sources/TrackManager.swift` | 足迹轨迹记录与管理 |
 | `Sources/HeatmapMapView.swift` | GPS 足迹热力图与 GPX 导入视图 |
@@ -108,5 +108,6 @@ iPhone 端 SideStore（订阅仓库源，一键安装/更新 + 快捷指令每�
   3. **首次验证与证书对齐**：首次在系统「设置 → 通用 → VPN 与设备管理」点验证若卡住，临时关一下 Shadowrocket 直连验证后再开启；若 SideStore 自身显示 `REVOKED`，直接在 `My Apps` 中长按 SideStore 重签并选 `Keep App Extensions (Register App ID for Each Extension)` 对齐证书。
   4. **快捷指令每日自动续签**：每天 `03:00` 立即运行：`获取无线局域网的网络名称` → `如果 网络的详细信息 有任何值` → `连接 Shadowrocket VPN` → `等待 3 秒` → `Refresh All Apps`。
 - **最新功能迭代**：
-  - Tab 栏新增「轨迹」项，将地图背景与足迹热力图完整迁移至 `TrackView.swift`。
-  - 首页中间新增 `WatchLauncherView.swift`（Apple Watch 蜂窝圆形表盘，37 槽位，当前接入「轨迹」「蓝牙」并预留 35 个空图标槽位，支持拖动球面缩放与磁吸居中）。
+  - Tab 栏顺序调整为「首页 / 蓝牙 / 轨迹」，地图背景与足迹热力图完整位于 `TrackView.swift`。
+  - 蓝牙特征值调试页新增「定时按序发送数据包」（支持勾选与序号排序、自定义 ms/秒 间隔、循环/单轮、预约时刻启动）。
+  - 删除蜂窝桌面，首页背景升级为 `SheepPastureView.swift` 自主意识互动小羊牧场。

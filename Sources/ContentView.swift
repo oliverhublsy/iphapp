@@ -20,8 +20,7 @@ struct ContentView: View {
         // 在 iOS 26 设备上自动呈现系统级液态玻璃悬浮 Tab 栏与滑动透镜边缘文字折射效果。
         TabView(selection: $selectedTab) {
             HomeView(
-                weatherManager: weatherManager,
-                selectedTab: $selectedTab
+                weatherManager: weatherManager
             )
             .tabItem {
                 Label("首页", systemImage: "house.fill")

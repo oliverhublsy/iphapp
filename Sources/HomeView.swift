@@ -2,12 +2,11 @@ import SwiftUI
 import UIKit
 
 /// 首页：
+/// - 底层全屏背景：俯视微缩黏土风自主意识小羊牧场（吃草、睡觉、洗澡、打架、被戳暴怒冲撞、温柔抚摸、拎起拖拽、点草种草、摇樱花树）
 /// - 顶部第一行：实时天气动态背景「下班听歌」卡片（点击放彩带并跳转网易云私人漫游）
-/// - 中间核心区：苹果官方风格的 120Hz 原生蜂窝表盘（纯黑沉浸背景 + 缤纷实心圆形图标 + 拖动球面缩放与磁吸）
-/// - 最底下一行：居中灰色 7 天循环倒计时
+/// - 最底下一行：居中 7 天循环倒计时（不阻挡牧场触摸互动）
 struct HomeView: View {
     @ObservedObject var weatherManager: WeatherManager
-    @Binding var selectedTab: AppTab
 
     private let sevenDaysSeconds = 7 * 24 * 60 * 60
     @AppStorage("seven_day_origin_timestamp") private var originTimestamp: Double = 0
@@ -70,26 +69,28 @@ struct HomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                            .stroke(Color.white.opacity(0.20), lineWidth: 0.8)
                     }
                     .compositingGroup()
-                    .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
+                    .shadow(color: .black.opacity(0.42), radius: 14, x: 0, y: 6)
                 }
                 .buttonStyle(CardPressButtonStyle())
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
 
-                // 中间核心区：Apple Watch 蜂窝桌面
-                WatchLauncherView { tab in
-                    selectedTab = tab
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 中间区域完全留空透传手势，直接与牧场里的小羊、小溪、草地和树冠互动
+                Spacer()
 
-                // 最底下一行：居中灰色 7 天循环倒计时
+                // 最底下一行：居中 7 天循环倒计时（半透明暗色胶囊保证阳光草地上清晰易读，且不拦截触摸）
                 Text("倒计时 \(countdownText)")
-                    .font(.footnote)
+                    .font(.footnote.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(BLEPalette.labelGray)
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.32))
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
                     .padding(.bottom, 14)
             }
 
@@ -101,7 +102,11 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(BLEPalette.background.ignoresSafeArea())
+        .background {
+            // 全屏自主意识小羊牧场交互背景
+            SheepPastureBackgroundView()
+                .ignoresSafeArea()
+        }
         .onAppear {
             if originTimestamp <= 0 {
                 originTimestamp = Date().timeIntervalSince1970
