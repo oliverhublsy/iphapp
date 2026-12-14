@@ -33,8 +33,10 @@ iPhone 端 SideStore（订阅仓库源，一键安装/更新 + 快捷指令每�
 | `project.yml` | XcodeGen 配置，云端 macOS 据此生成 `HelloiPhone.xcodeproj`（`CODE_SIGNING_ALLOWED=NO`） |
 | `Support/Info.plist` | App 信息与权限声明：蓝牙 BLE、前台定位、后台持续定位（`UIBackgroundModes: location`）、URL Schemes |
 | `Sources/HelloiPhoneApp.swift` | `@main` 入口 |
-| `Sources/ContentView.swift` | 主界面容器 |
-| `Sources/HomeView.swift` | 首页卡片与交互 |
+| `Sources/ContentView.swift` | 主界面 Tab 容器（首页 / 轨迹 / 蓝牙） |
+| `Sources/HomeView.swift` | 首页：实时天气「下班听歌」卡片 + Apple Watch 表盘启动器 + 7 天倒计时 |
+| `Sources/WatchLauncherView.swift` | Apple Watch 风格六边形蜂窝表盘（37 槽位，拖动球面鱼眼放大 + 磁吸居中） |
+| `Sources/TrackView.swift` | 轨迹 Tab：暗黑足迹热力图 / 极简白线矢量路网 + 全屏切换 + GPX 导入与控制 |
 | `Sources/TrackManager.swift` | 足迹轨迹记录与管理 |
 | `Sources/HeatmapMapView.swift` | GPS 足迹热力图与 GPX 导入视图 |
 | `Sources/MinimalRoadNetwork.swift` | 极简暗色矢量路网与轨迹渲染 |
@@ -99,11 +101,12 @@ iPhone 端 SideStore（订阅仓库源，一键安装/更新 + 快捷指令每�
    - 已从 App Store 安装官方 **`WireGuard`**，并在 SideStore 开启 `EMProxy (WireGuard) Server`、导出配置导入 WireGuard 连接。
    - 过程中曾遇 `-1005`（网络断连）、`-45063`（Pending ADI session）、`503`（Apple 认证接口拒收/限流）及 Nightly 版提示 `select pairing file`；最终使用 **SideStore Stable + WireGuard** 已成功登录 Apple ID，并已成功添加仓库的 `apps.json` 更新源。
 
-### 5.2 当前待解决与下一步
-- **当前报错**（在 SideStore 添加源后尝试安装时触发）：
-  `DeviceEndpointNotInitialized`: `VPN tunnel iface is up but tunnel peer IP is not yet reachable - VPN may not be routing device traffic correctly.`
-- **当前排查方向**：
-  1. 进 SideStore `Settings -> Connection Config`，恢复 WireGuard 默认设置：**打开 `Use Local VPN`**，**清空之前为 Shadowrocket 手动填写的 `Device IP`**。
-  2. 确认手机处于 **Wi-Fi** 环境、iOS「设置 → 隐私与安全性 → 本地网络」允许 SideStore、且 **Shadowrocket 处于关闭状态**。
-  3. 断开重连一次 WireGuard 隧道并划掉重启 SideStore；若仍报错，在 `Settings -> Experimental Features -> Network Discovery -> Local` 查看 `_remotepairing._tcp`（绿色勾）的 IPv4 端口号，填入 `Connection Config -> RemotePair Port`。
-  4. 安装 `XiaoO` 成功后（注意：若手机上仍有此前 Sideloadly 装的旧版，需先导出本地足迹数据再删除旧版），配置「快捷指令」每日自动刷新。
+### 5.2 已跑通的 Shadowrocket + SideStore + 自动续签配置（2026-12-14 实测通过）
+- **最终采用方案（Shadowrocket 复用回环，日常零切换）**：
+  1. **Shadowrocket**：`设置 -> 隧道` 保持 `强制路由` / `包含所有网络` 关闭；`设置 -> 其它` 开启 `包含路由 10.7.0.1/32`、`排除路由 0.0.0.0/31` 关闭。
+  2. **SideStore**：`Settings -> Connection Config` 关闭 `Use Local VPN`，手动填 `Device IP = 10.7.0.1` 并保存；`User Customizations` 中 `EMProxy (WireGuard) Server` 保持关闭、`MINIMUXER BACKEND` 选 `idevice`。
+  3. **首次验证与证书对齐**：首次在系统「设置 → 通用 → VPN 与设备管理」点验证若卡住，临时关一下 Shadowrocket 直连验证后再开启；若 SideStore 自身显示 `REVOKED`，直接在 `My Apps` 中长按 SideStore 重签并选 `Keep App Extensions (Register App ID for Each Extension)` 对齐证书。
+  4. **快捷指令每日自动续签**：每天 `03:00` 立即运行：`获取无线局域网的网络名称` → `如果 网络的详细信息 有任何值` → `连接 Shadowrocket VPN` → `等待 3 秒` → `Refresh All Apps`。
+- **最新功能迭代**：
+  - Tab 栏新增「轨迹」项，将地图背景与足迹热力图完整迁移至 `TrackView.swift`。
+  - 首页中间新增 `WatchLauncherView.swift`（Apple Watch 蜂窝圆形表盘，37 槽位，当前接入「轨迹」「蓝牙」并预留 35 个空图标槽位，支持拖动球面缩放与磁吸居中）。

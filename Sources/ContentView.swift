@@ -2,6 +2,7 @@ import SwiftUI
 
 enum AppTab: Hashable {
     case home
+    case track
     case bluetooth
 }
 
@@ -12,7 +13,7 @@ struct ContentView: View {
     @StateObject private var roadManager = MinimalRoadNetworkManager()
 
     @State private var selectedTab: AppTab = .home
-    @State private var isHeatmapFullscreen = false
+    @State private var isTrackFullscreen = false
 
     var body: some View {
         // 使用系统原生 TabView，配合 Xcode 26 / iOS 26 SDK 编译后，
@@ -20,15 +21,23 @@ struct ContentView: View {
         TabView(selection: $selectedTab) {
             HomeView(
                 weatherManager: weatherManager,
-                trackManager: trackManager,
-                roadManager: roadManager,
-                isHeatmapFullscreen: $isHeatmapFullscreen
+                selectedTab: $selectedTab
             )
-            .toolbar(isHeatmapFullscreen ? .hidden : .visible, for: .tabBar)
             .tabItem {
                 Label("首页", systemImage: "house.fill")
             }
             .tag(AppTab.home)
+
+            TrackView(
+                trackManager: trackManager,
+                roadManager: roadManager,
+                isFullscreen: $isTrackFullscreen
+            )
+            .toolbar(isTrackFullscreen ? .hidden : .visible, for: .tabBar)
+            .tabItem {
+                Label("轨迹", systemImage: "map.fill")
+            }
+            .tag(AppTab.track)
 
             BluetoothRootView(manager: bluetoothManager)
                 .tabItem {
@@ -38,6 +47,20 @@ struct ContentView: View {
         }
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
+        .onAppear {
+            weatherManager.fetchOnceOnLaunch()
+            trackManager.startIfNeeded()
+        }
+        .onChange(of: trackManager.currentLocation) { _, loc in
+            if let loc {
+                weatherManager.fetchWeatherOnceIfNeeded(using: loc)
+            }
+        }
+        .onChange(of: selectedTab) { _, newTab in
+            if newTab != .track && isTrackFullscreen {
+                isTrackFullscreen = false
+            }
+        }
     }
 }
 
