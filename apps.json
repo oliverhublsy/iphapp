@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.21",
+          "buildVersion": "21",
+          "date": "2026-12-14T14:57:03Z",
+          "localizedDescription": "Fill unset Watch launcher slots with animal icons and add scheduled sequential BLE packet sender",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-21/HelloiPhone.ipa",
+          "size": 673902,
+          "sha256": "2941eedc42fd04e0b797ca5d8fc22d01001eecafd492dad0f0fb6e9fb3b6e42d",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.20",
           "buildVersion": "20",
           "date": "2026-12-14T14:30:35Z",
