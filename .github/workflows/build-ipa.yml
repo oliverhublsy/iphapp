@@ -4,7 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:        # 允许在 GitHub 网页上手动点击运行
+  workflow_dispatch:        # 允许在 GitHub 网页上手动点击运行并切换 macOS 机器池
+    inputs:
+      runner:
+        description: "macOS Runner（默认 macos-26-intel 避开 arm64 拥堵队列）"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 concurrency:
   group: build-ipa-${{ github.ref }}
@@ -12,7 +23,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.marketing_version }}
@@ -39,7 +50,13 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
 
       - name: Generate Xcode project
         run: xcodegen generate
