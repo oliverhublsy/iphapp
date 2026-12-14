@@ -79,18 +79,40 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published var notifyingCharacteristics: Set<CBUUID> = []
     @Published var logsByCharacteristic: [CBUUID: [BLELogEntry]] = [:]
     @Published var savedPackets: [SavedBLEPacket] = []
+    @Published var scheduledPacketIDs: [UUID] = []
+    @Published var isScheduledSending: Bool = false
+    @Published var scheduledTargetCharacteristicUUID: CBUUID? = nil
+    @Published var scheduledActivePacketID: UUID? = nil
+    @Published var scheduledSentCount: Int = 0
+    @Published var scheduledCurrentStep: Int = 0
+    @Published var scheduledTotalInQueue: Int = 0
+    @Published var scheduledStartDate: Date? = nil
+    @Published var scheduledStatusText: String = ""
     @Published var lastErrorMessage: String?
 
     @AppStorage("ble_filter_unnamed") var filterUnnamed: Bool = false
     @AppStorage("ble_auto_chunk_write") var autoChunkWrite: Bool = true
+    @AppStorage("ble_scheduled_interval_ms") var scheduledIntervalMs: Int = 1000
+    @AppStorage("ble_scheduled_loop") var scheduledLoopEnabled: Bool = true
 
     private let savedPacketsStorageKey = "ble_saved_packets_v1"
+    private let scheduledIDsStorageKey = "ble_scheduled_packet_ids_v1"
     private var central: CBCentralManager?
     private var rssiTimer: Timer?
+
+    // 定时按顺序发包内部调度状态
+    private var scheduleTimer: Timer?
+    private var scheduleStartTimer: Timer?
+    private var scheduleCountdownTimer: Timer?
+    private var scheduleTargetCharacteristic: CBCharacteristic?
+    private var scheduleNextIndex: Int = 0
+    private var scheduleActiveIntervalSeconds: TimeInterval = 1.0
+    private var scheduleActiveLoop: Bool = true
 
     override init() {
         super.init()
         loadSavedPackets()
+        loadScheduledPacketIDs()
     }
 
     // MARK: - 常用数据包增删与持久化
@@ -108,7 +130,265 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     func deleteSavedPacket(_ packet: SavedBLEPacket) {
         savedPackets.removeAll { $0.id == packet.id }
+        scheduledPacketIDs.removeAll { $0 == packet.id }
         persistSavedPackets()
+        persistScheduledPacketIDs()
+        if isScheduledSending && scheduledPacketsQueue.isEmpty {
+            stopScheduledSending(reason: "已勾选队列为空，定时发送已停止")
+        }
+    }
+
+    // MARK: - 定时发送队列勾选与顺序管理
+    var scheduledPacketsQueue: [SavedBLEPacket] {
+        let map = Dictionary(uniqueKeysWithValues: savedPackets.map { ($0.id, $0) })
+        return scheduledPacketIDs.compactMap { map[$0] }
+    }
+
+    func isPacketScheduled(_ id: UUID) -> Bool {
+        scheduledPacketIDs.contains(id)
+    }
+
+    func scheduledOrder(for id: UUID) -> Int? {
+        guard let idx = scheduledPacketIDs.firstIndex(of: id) else { return nil }
+        return idx + 1
+    }
+
+    func toggleScheduledPacket(_ id: UUID) {
+        if let idx = scheduledPacketIDs.firstIndex(of: id) {
+            scheduledPacketIDs.remove(at: idx)
+        } else {
+            scheduledPacketIDs.append(id)
+        }
+        persistScheduledPacketIDs()
+        if isScheduledSending && scheduledPacketsQueue.isEmpty {
+            stopScheduledSending(reason: "已取消全部勾选，定时发送已停止")
+        }
+    }
+
+    func selectAllSavedPacketsForSchedule() {
+        scheduledPacketIDs = savedPackets.map(\.id)
+        persistScheduledPacketIDs()
+    }
+
+    func clearScheduledPackets() {
+        scheduledPacketIDs.removeAll()
+        persistScheduledPacketIDs()
+        if isScheduledSending {
+            stopScheduledSending(reason: "已清空勾选，定时发送已停止")
+        }
+    }
+
+    func moveScheduledPacket(_ id: UUID, offset: Int) {
+        guard let idx = scheduledPacketIDs.firstIndex(of: id) else { return }
+        let target = idx + offset
+        guard target >= 0 && target < scheduledPacketIDs.count else { return }
+        scheduledPacketIDs.swapAt(idx, target)
+        persistScheduledPacketIDs()
+    }
+
+    /// 启动定时按顺序发送数据包（返回 nil 表示成功，否则返回错误原因）
+    @discardableResult
+    func startScheduledSending(
+        to characteristic: CBCharacteristic,
+        intervalMs: Int,
+        loop: Bool,
+        startAt: Date? = nil
+    ) -> String? {
+        guard connectedPeripheral != nil else {
+            return "蓝牙设备未连接"
+        }
+
+        let queue = scheduledPacketsQueue
+        guard !queue.isEmpty else {
+            return "请先在常用数据包中勾选要发送的数据包"
+        }
+
+        let clampedMs = max(50, min(intervalMs, 3_600_000))
+        for packet in queue {
+            guard Self.encodePacket(packet) != nil else {
+                return "数据包「\(packet.displayTitle)」格式不正确，无法发送"
+            }
+        }
+
+        stopScheduledSending(reason: nil)
+
+        scheduledIntervalMs = clampedMs
+        scheduledLoopEnabled = loop
+        scheduleTargetCharacteristic = characteristic
+        scheduledTargetCharacteristicUUID = characteristic.uuid
+        scheduleActiveIntervalSeconds = Double(clampedMs) / 1000.0
+        scheduleActiveLoop = loop
+        scheduleNextIndex = 0
+        scheduledSentCount = 0
+        scheduledCurrentStep = 0
+        scheduledTotalInQueue = queue.count
+        scheduledActivePacketID = nil
+        isScheduledSending = true
+
+        if let startAt, startAt.timeIntervalSinceNow > 0.5 {
+            scheduledStartDate = startAt
+            updateWaitingStatusText(until: startAt)
+            let timeStr = startAt.formatted(date: .omitted, time: .standard)
+            appendLog(for: characteristic.uuid, direction: .info, text: "已预约 \(timeStr) 按序定时发送（\(queue.count) 包，间隔 \(Self.formatInterval(ms: clampedMs))）")
+
+            scheduleCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self, let target = self.scheduledStartDate else { return }
+                self.updateWaitingStatusText(until: target)
+            }
+
+            let delay = max(0.1, startAt.timeIntervalSinceNow)
+            scheduleStartTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                self?.beginIntervalDispatchLoop()
+            }
+        } else {
+            scheduledStartDate = nil
+            appendLog(for: characteristic.uuid, direction: .info, text: "开始按序定时发送（\(queue.count) 包，间隔 \(Self.formatInterval(ms: clampedMs))，\(loop ? "循环" : "单轮")）")
+            beginIntervalDispatchLoop()
+        }
+
+        return nil
+    }
+
+    func stopScheduledSending(reason: String? = "已停止定时发送") {
+        let targetUUID = scheduledTargetCharacteristicUUID
+        let wasRunning = isScheduledSending
+
+        scheduleTimer?.invalidate()
+        scheduleTimer = nil
+        scheduleStartTimer?.invalidate()
+        scheduleStartTimer = nil
+        scheduleCountdownTimer?.invalidate()
+        scheduleCountdownTimer = nil
+
+        scheduleTargetCharacteristic = nil
+        scheduledTargetCharacteristicUUID = nil
+        scheduledActivePacketID = nil
+        scheduledStartDate = nil
+        isScheduledSending = false
+        scheduledCurrentStep = 0
+        scheduledTotalInQueue = 0
+        scheduledStatusText = ""
+
+        if wasRunning, let reason, let uuid = targetUUID {
+            appendLog(for: uuid, direction: .info, text: reason)
+        }
+    }
+
+    private func beginIntervalDispatchLoop() {
+        scheduleStartTimer?.invalidate()
+        scheduleStartTimer = nil
+        scheduleCountdownTimer?.invalidate()
+        scheduleCountdownTimer = nil
+        scheduledStartDate = nil
+
+        guard isScheduledSending else { return }
+
+        // 立即发送第 1 包，之后按设定间隔依次发送下一包
+        sendNextScheduledPacket()
+
+        guard isScheduledSending else { return }
+        scheduleTimer?.invalidate()
+        scheduleTimer = Timer.scheduledTimer(
+            withTimeInterval: scheduleActiveIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
+            self?.sendNextScheduledPacket()
+        }
+    }
+
+    private func sendNextScheduledPacket() {
+        guard isScheduledSending,
+              connectedPeripheral != nil,
+              let characteristic = scheduleTargetCharacteristic else {
+            stopScheduledSending(reason: "连接已断开，定时发送停止")
+            return
+        }
+
+        let queue = scheduledPacketsQueue
+        guard !queue.isEmpty else {
+            stopScheduledSending(reason: "发送队列为空，定时发送停止")
+            return
+        }
+
+        if scheduleNextIndex >= queue.count {
+            if scheduleActiveLoop {
+                scheduleNextIndex = 0
+            } else {
+                let totalSent = scheduledSentCount
+                stopScheduledSending(reason: "单轮按序发送完成（共发送 \(totalSent) 包）")
+                return
+            }
+        }
+
+        let packet = queue[scheduleNextIndex]
+        if let data = Self.encodePacket(packet) {
+            write(data, to: characteristic, isHexDisplay: packet.isHex)
+            scheduledSentCount += 1
+            scheduledCurrentStep = scheduleNextIndex + 1
+            scheduledTotalInQueue = queue.count
+            scheduledActivePacketID = packet.id
+            scheduledStatusText = "发送中 · 第 \(scheduledCurrentStep)/\(queue.count) 包（\(packet.displayTitle)）· 已发 \(scheduledSentCount) 次"
+        } else {
+            appendLog(for: characteristic.uuid, direction: .info, text: "跳过无效数据包：\(packet.displayTitle)")
+        }
+
+        scheduleNextIndex += 1
+
+        // 单轮模式发完最后一包后立即优雅结束，不空等下一个间隔
+        if !scheduleActiveLoop && scheduleNextIndex >= queue.count {
+            let totalSent = scheduledSentCount
+            scheduleTimer?.invalidate()
+            scheduleTimer = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.isScheduledSending else { return }
+                self.stopScheduledSending(reason: "单轮按序发送完成（共发送 \(totalSent) 包）")
+            }
+        }
+    }
+
+    private func updateWaitingStatusText(until target: Date) {
+        let remaining = max(0, Int(ceil(target.timeIntervalSinceNow)))
+        let h = remaining / 3600
+        let m = (remaining % 3600) / 60
+        let s = remaining % 60
+        let countdown = h > 0
+            ? String(format: "%02d:%02d:%02d", h, m, s)
+            : String(format: "%02d:%02d", m, s)
+        let targetStr = target.formatted(date: .omitted, time: .standard)
+        scheduledStatusText = "预约 \(targetStr) 开始（倒计时 \(countdown)）"
+    }
+
+    static func encodePacket(_ packet: SavedBLEPacket) -> Data? {
+        if packet.isHex {
+            return BLEFormatting.data(fromHex: packet.payload)
+        }
+        guard let data = packet.payload.data(using: .utf8), !data.isEmpty else { return nil }
+        return data
+    }
+
+    static func formatInterval(ms: Int) -> String {
+        if ms < 1000 {
+            return "\(ms)ms"
+        }
+        if ms % 1000 == 0 {
+            return "\(ms / 1000)秒"
+        }
+        return String(format: "%.1f秒", Double(ms) / 1000.0)
+    }
+
+    private func loadScheduledPacketIDs() {
+        guard let data = UserDefaults.standard.data(forKey: scheduledIDsStorageKey),
+              let decoded = try? JSONDecoder().decode([UUID].self, from: data) else {
+            return
+        }
+        let validIDs = Set(savedPackets.map(\.id))
+        scheduledPacketIDs = decoded.filter { validIDs.contains($0) }
+    }
+
+    private func persistScheduledPacketIDs() {
+        if let encoded = try? JSONEncoder().encode(scheduledPacketIDs) {
+            UserDefaults.standard.set(encoded, forKey: scheduledIDsStorageKey)
+        }
     }
 
     private func loadSavedPackets() {
@@ -136,6 +416,9 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     deinit {
         rssiTimer?.invalidate()
+        scheduleTimer?.invalidate()
+        scheduleStartTimer?.invalidate()
+        scheduleCountdownTimer?.invalidate()
     }
 
     var stateDescription: String {
@@ -203,6 +486,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        stopScheduledSending(reason: nil)
         rssiTimer?.invalidate()
         rssiTimer = nil
         if let peripheral = connectedPeripheral {
@@ -332,6 +616,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        stopScheduledSending(reason: "设备已断开，定时发送停止")
         rssiTimer?.invalidate()
         rssiTimer = nil
         if connectedPeripheral?.identifier == peripheral.identifier {

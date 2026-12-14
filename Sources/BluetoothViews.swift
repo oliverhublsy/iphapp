@@ -531,6 +531,19 @@ struct CharacteristicDetailView: View {
     @State private var showAddPacketSheet = false
     @FocusState private var isInputFocused: Bool
 
+    // 定时按序发送配置状态
+    @State private var intervalInputText = "1"
+    @State private var useMillisecondsUnit = false
+    @State private var loopScheduledSend = true
+    @State private var enableScheduledStartTime = false
+    @State private var scheduledStartTime = Date().addingTimeInterval(60)
+    @State private var scheduleFeedback: (text: String, isError: Bool)? = nil
+    @FocusState private var isIntervalFocused: Bool
+
+    private var isThisCharacteristicScheduled: Bool {
+        manager.isScheduledSending && manager.scheduledTargetCharacteristicUUID == characteristic.uuid
+    }
+
     private var isNotifying: Bool {
         manager.notifyingCharacteristics.contains(characteristic.uuid) || characteristic.isNotifying
     }
@@ -616,10 +629,11 @@ struct CharacteristicDetailView: View {
                     .background(BLEPalette.sectionCard)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                    // 写入数据 + 常用数据包模块
+                    // 写入数据 + 常用数据包 + 定时按序发送模块
                     if canWrite {
                         writeDataSection
                         savedPacketsSection
+                        scheduledSendSection
                     }
 
                     // 收发日志区
@@ -666,8 +680,9 @@ struct CharacteristicDetailView: View {
             .scrollDismissesKeyboard(.immediately)
             .simultaneousGesture(
                 TapGesture().onEnded {
-                    if isInputFocused {
+                    if isInputFocused || isIntervalFocused {
                         isInputFocused = false
+                        isIntervalFocused = false
                         dismissSystemKeyboard()
                     }
                 }
@@ -676,6 +691,14 @@ struct CharacteristicDetailView: View {
         .navigationTitle(BLEFormatting.characteristicName(for: characteristic.uuid))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .onAppear {
+            syncScheduleControlsFromManager()
+        }
+        .onDisappear {
+            if isThisCharacteristicScheduled {
+                manager.stopScheduledSending(reason: "离开特征值页面，定时发送已停止")
+            }
+        }
         .sheet(isPresented: $showAddPacketSheet) {
             AddSavedPacketSheet(
                 initialPayload: inputText,
@@ -777,10 +800,13 @@ struct CharacteristicDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    // MARK: - 常用数据包卡片（支持添加、点击一键填入、删除）
+    // MARK: - 常用数据包卡片（支持勾选顺序、添加、点击一键填入、删除）
     private var savedPacketsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        let allSelected = !manager.savedPackets.isEmpty
+            && manager.scheduledPacketsQueue.count == manager.savedPackets.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
                 Text("常用数据包")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
@@ -790,8 +816,28 @@ struct CharacteristicDetailView: View {
                         .foregroundStyle(BLEPalette.labelGray)
                 }
                 Spacer()
+                if !manager.savedPackets.isEmpty {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            if allSelected {
+                                manager.clearScheduledPackets()
+                            } else {
+                                manager.selectAllSavedPacketsForSchedule()
+                            }
+                        }
+                    } label: {
+                        Text(allSelected ? "取消全选" : "全选")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(BLEPalette.labelGray)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     isInputFocused = false
+                    isIntervalFocused = false
                     dismissSystemKeyboard()
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     showAddPacketSheet = true
@@ -819,6 +865,10 @@ struct CharacteristicDetailView: View {
                     .foregroundStyle(BLEPalette.labelGray)
                     .padding(.vertical, 6)
             } else {
+                Text("勾选左侧圆圈即可按勾选顺序加入下方定时发送队列")
+                    .font(.caption2)
+                    .foregroundStyle(BLEPalette.labelGray)
+
                 VStack(spacing: 8) {
                     ForEach(manager.savedPackets) { packet in
                         savedPacketRow(packet)
@@ -833,10 +883,38 @@ struct CharacteristicDetailView: View {
 
     private func savedPacketRow(_ packet: SavedBLEPacket) -> some View {
         let isSelected = inputText == packet.payload && isHexMode == packet.isHex
+        let orderNumber = manager.scheduledOrder(for: packet.id)
+        let isActiveSending = isThisCharacteristicScheduled && manager.scheduledActivePacketID == packet.id
 
         return HStack(spacing: 10) {
+            // 左侧勾选框（勾选后直接显示发送顺序序号 1, 2, 3...）
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                    manager.toggleScheduledPacket(packet.id)
+                }
+            } label: {
+                ZStack {
+                    if let orderNumber {
+                        Circle()
+                            .fill(isActiveSending ? Color.green : BLEPalette.accentBlue)
+                        Text("\(orderNumber)")
+                            .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                    } else {
+                        Circle()
+                            .stroke(BLEPalette.labelGray.opacity(0.65), lineWidth: 1.5)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             Button {
                 isInputFocused = false
+                isIntervalFocused = false
                 dismissSystemKeyboard()
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(.easeOut(duration: 0.18)) {
@@ -889,16 +967,387 @@ struct CharacteristicDetailView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .background(BLEPalette.innerCard)
         .overlay {
-            if isSelected {
+            if isActiveSending {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.green.opacity(0.90), lineWidth: 1.4)
+            } else if isSelected {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .stroke(BLEPalette.accentBlue.opacity(0.75), lineWidth: 1)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    // MARK: - 定时按序发送控制卡片
+    private var scheduledSendSection: some View {
+        let queue = manager.scheduledPacketsQueue
+        let quickPresets: [(label: String, ms: Int)] = [
+            ("200ms", 200),
+            ("500ms", 500),
+            ("1秒", 1000),
+            ("2秒", 2000),
+            ("5秒", 5000)
+        ]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // 标题 + 运行状态徽章
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "timer")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                    Text("定时按序发送")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+
+                Spacer()
+
+                if isThisCharacteristicScheduled {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(manager.scheduledStartDate != nil ? Color.orange : Color.green)
+                            .frame(width: 7, height: 7)
+                        Text(manager.scheduledStartDate != nil ? "预约等待" : "发送中")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(manager.scheduledStartDate != nil ? Color.orange : Color.green)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background((manager.scheduledStartDate != nil ? Color.orange : Color.green).opacity(0.16))
+                    .clipShape(Capsule())
+                } else {
+                    Text("已勾选 \(queue.count) 包")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(queue.isEmpty ? BLEPalette.labelGray : BLEPalette.accentBlue)
+                }
+            }
+
+            // 已勾选队列顺序预览与微调（可上移/下移调整发送先后顺序）
+            if !queue.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("发送顺序（可调整先后）")
+                        .font(.caption)
+                        .foregroundStyle(BLEPalette.labelGray)
+
+                    ForEach(Array(queue.enumerated()), id: \.element.id) { index, packet in
+                        let isCurrent = isThisCharacteristicScheduled && manager.scheduledActivePacketID == packet.id
+                        HStack(spacing: 8) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(isCurrent ? Color.green : BLEPalette.accentBlue)
+                                .clipShape(Circle())
+
+                            Text(packet.displayTitle)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            if queue.count > 1 {
+                                HStack(spacing: 4) {
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            manager.moveScheduledPacket(packet.id, offset: -1)
+                                        }
+                                    } label: {
+                                        Image(systemName: "chevron.up")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(index == 0 ? BLEPalette.labelGray.opacity(0.35) : Color.white.opacity(0.8))
+                                            .frame(width: 26, height: 24)
+                                            .background(Color.white.opacity(0.06))
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(index == 0 || isThisCharacteristicScheduled)
+
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            manager.moveScheduledPacket(packet.id, offset: 1)
+                                        }
+                                    } label: {
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(index == queue.count - 1 ? BLEPalette.labelGray.opacity(0.35) : Color.white.opacity(0.8))
+                                            .frame(width: 26, height: 24)
+                                            .background(Color.white.opacity(0.06))
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(index == queue.count - 1 || isThisCharacteristicScheduled)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(BLEPalette.innerCard)
+                        .overlay {
+                            if isCurrent {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(Color.green.opacity(0.85), lineWidth: 1)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+            }
+
+            // 发送间隔设定（快捷预设 + 自定义精确输入）
+            VStack(alignment: .leading, spacing: 8) {
+                Text("发送间隔时间")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+
+                HStack(spacing: 6) {
+                    ForEach(quickPresets, id: \.ms) { preset in
+                        let selected = currentParsedIntervalMs() == preset.ms
+                        Button {
+                            isIntervalFocused = false
+                            dismissSystemKeyboard()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            applyIntervalPreset(ms: preset.ms)
+                        } label: {
+                            Text(preset.label)
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(selected ? Color.white : BLEPalette.labelGray)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
+                                .background(selected ? BLEPalette.accentBlue : BLEPalette.innerCard)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isThisCharacteristicScheduled)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField(useMillisecondsUnit ? "例如：1000" : "例如：1.5", text: $intervalInputText)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .keyboardType(.decimalPad)
+                        .focused($isIntervalFocused)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(BLEPalette.innerCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .disabled(isThisCharacteristicScheduled)
+
+                    Picker("", selection: $useMillisecondsUnit) {
+                        Text("秒").tag(false)
+                        Text("ms").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 110)
+                    .disabled(isThisCharacteristicScheduled)
+                }
+            }
+
+            // 循环发送 & 预约定时开始开关
+            VStack(spacing: 8) {
+                Toggle(isOn: $loopScheduledSend) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("循环按序发送")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.white)
+                        Text(loopScheduledSend ? "发完最后一包后自动回到第 1 包循环" : "按顺序发完一轮后自动停止")
+                            .font(.caption2)
+                            .foregroundStyle(BLEPalette.labelGray)
+                    }
+                }
+                .tint(BLEPalette.accentBlue)
+                .disabled(isThisCharacteristicScheduled)
+
+                Divider()
+                    .background(Color.white.opacity(0.08))
+
+                Toggle(isOn: $enableScheduledStartTime) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("指定开始时间")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.white)
+                        Text(enableScheduledStartTime ? "到达设定时刻后自动开始按序发送" : "点击下方按钮立即开始")
+                            .font(.caption2)
+                            .foregroundStyle(BLEPalette.labelGray)
+                    }
+                }
+                .tint(BLEPalette.accentBlue)
+                .disabled(isThisCharacteristicScheduled)
+                .onChange(of: enableScheduledStartTime) { _, enabled in
+                    if enabled && scheduledStartTime <= Date() {
+                        scheduledStartTime = Date().addingTimeInterval(60)
+                    }
+                }
+
+                if enableScheduledStartTime {
+                    HStack {
+                        Text("开始时刻")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                        Spacer()
+                        DatePicker(
+                            "",
+                            selection: $scheduledStartTime,
+                            displayedComponents: [.hourAndMinute]
+                        )
+                        .labelsHidden()
+                        .datePickerStyle(.compact)
+                        .tint(BLEPalette.accentBlue)
+                        .disabled(isThisCharacteristicScheduled)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(11)
+            .background(BLEPalette.innerCard)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            // 实时运行状态或校验提示
+            if isThisCharacteristicScheduled && !manager.scheduledStatusText.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .tint(manager.scheduledStartDate != nil ? Color.orange : Color.green)
+                        .scaleEffect(0.75)
+                    Text(manager.scheduledStatusText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background((manager.scheduledStartDate != nil ? Color.orange : Color.green).opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            } else if let feedback = scheduleFeedback {
+                Text(feedback.text)
+                    .font(.caption)
+                    .foregroundStyle(feedback.isError ? Color.orange : BLEPalette.accentBlue)
+            }
+
+            // 开始 / 停止按钮
+            Button {
+                isInputFocused = false
+                isIntervalFocused = false
+                dismissSystemKeyboard()
+                toggleScheduledSending()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isThisCharacteristicScheduled ? "stop.fill" : "play.fill")
+                        .font(.caption.weight(.bold))
+                    Text(
+                        isThisCharacteristicScheduled
+                            ? "停止定时发送"
+                            : (enableScheduledStartTime
+                               ? "启动预约定时发送（\(queue.count) 包）"
+                               : "开始定时发送（\(queue.count) 包）")
+                    )
+                    .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .background(
+                    isThisCharacteristicScheduled
+                        ? Color.red.opacity(0.85)
+                        : (queue.isEmpty ? BLEPalette.accentBlue.opacity(0.38) : BLEPalette.accentBlue)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(BLEPalette.sectionCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func syncScheduleControlsFromManager() {
+        let ms = max(50, manager.scheduledIntervalMs)
+        if ms < 1000 {
+            useMillisecondsUnit = true
+            intervalInputText = "\(ms)"
+        } else {
+            useMillisecondsUnit = false
+            if ms % 1000 == 0 {
+                intervalInputText = "\(ms / 1000)"
+            } else {
+                intervalInputText = String(format: "%.2g", Double(ms) / 1000.0)
+            }
+        }
+        loopScheduledSend = manager.scheduledLoopEnabled
+    }
+
+    private func applyIntervalPreset(ms: Int) {
+        if ms < 1000 {
+            useMillisecondsUnit = true
+            intervalInputText = "\(ms)"
+        } else {
+            useMillisecondsUnit = false
+            intervalInputText = "\(ms / 1000)"
+        }
+        scheduleFeedback = nil
+    }
+
+    private func currentParsedIntervalMs() -> Int? {
+        let trimmed = intervalInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(trimmed), value > 0 else { return nil }
+        let ms = useMillisecondsUnit ? Int(round(value)) : Int(round(value * 1000.0))
+        return ms
+    }
+
+    private func resolvedScheduledStartDate() -> Date? {
+        guard enableScheduledStartTime else { return nil }
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.hour, .minute], from: scheduledStartTime)
+        let now = Date()
+        guard let todayTarget = cal.date(
+            bySettingHour: comps.hour ?? 0,
+            minute: comps.minute ?? 0,
+            second: 0,
+            of: now
+        ) else {
+            return nil
+        }
+        // 如果设定的时分早于或等于当前时间，自动顺延到明天同一时刻
+        if todayTarget <= now {
+            return cal.date(byAdding: .day, value: 1, to: todayTarget)
+        }
+        return todayTarget
+    }
+
+    private func toggleScheduledSending() {
+        if isThisCharacteristicScheduled {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            manager.stopScheduledSending(reason: "已手动停止定时发送")
+            scheduleFeedback = ("已停止定时发送", false)
+            return
+        }
+
+        guard let ms = currentParsedIntervalMs(), ms >= 50 else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            scheduleFeedback = ("请输入有效间隔时间（最小 50ms / 0.05秒）", true)
+            return
+        }
+
+        let startDate = resolvedScheduledStartDate()
+        if let err = manager.startScheduledSending(
+            to: characteristic,
+            intervalMs: ms,
+            loop: loopScheduledSend,
+            startAt: startDate
+        ) {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            scheduleFeedback = (err, true)
+        } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            scheduleFeedback = nil
+        }
     }
 
     private func saveCurrentInputAsPacket() {

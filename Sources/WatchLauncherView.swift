@@ -15,6 +15,7 @@ struct WatchAppSlot: Identifiable {
     let axialR: Int
     let title: String?
     let systemImage: String?
+    let animalEmoji: String?
     let topColor: UIColor
     let bottomColor: UIColor
     let action: WatchSlotAction
@@ -22,36 +23,24 @@ struct WatchAppSlot: Identifiable {
 
 /// 生成 Apple Watch 风格的六边形蜂窝图标群（中心 1 + 1 圈 6 + 2 圈 12 + 3 圈 18 = 37 个）
 private enum WatchLauncherCatalog {
-    /// 苹果 watchOS 风格的高饱和度缤纷双色渐变色板（待添加槽位用纯色渐变圆球填充，相邻不撞色）
-    private static let palette: [(UIColor, UIColor)] = [
-        // 珊瑚红
-        (UIColor(red: 1.00, green: 0.38, blue: 0.36, alpha: 1), UIColor(red: 0.92, green: 0.16, blue: 0.25, alpha: 1)),
-        // 苹果绿
-        (UIColor(red: 0.32, green: 0.92, blue: 0.48, alpha: 1), UIColor(red: 0.12, green: 0.72, blue: 0.34, alpha: 1)),
-        // 落日橙
-        (UIColor(red: 1.00, green: 0.66, blue: 0.20, alpha: 1), UIColor(red: 0.96, green: 0.40, blue: 0.12, alpha: 1)),
-        // 晴空蓝
-        (UIColor(red: 0.28, green: 0.78, blue: 1.00, alpha: 1), UIColor(red: 0.08, green: 0.48, blue: 0.98, alpha: 1)),
-        // 薰衣草紫
-        (UIColor(red: 0.74, green: 0.48, blue: 1.00, alpha: 1), UIColor(red: 0.48, green: 0.24, blue: 0.94, alpha: 1)),
-        // 柠檬金
-        (UIColor(red: 1.00, green: 0.88, blue: 0.28, alpha: 1), UIColor(red: 0.96, green: 0.66, blue: 0.08, alpha: 1)),
-        // 玫瑰粉
-        (UIColor(red: 1.00, green: 0.40, blue: 0.68, alpha: 1), UIColor(red: 0.88, green: 0.16, blue: 0.48, alpha: 1)),
-        // 薄荷青
-        (UIColor(red: 0.26, green: 0.92, blue: 0.84, alpha: 1), UIColor(red: 0.06, green: 0.68, blue: 0.68, alpha: 1)),
-        // 电光靛蓝
-        (UIColor(red: 0.40, green: 0.48, blue: 1.00, alpha: 1), UIColor(red: 0.24, green: 0.26, blue: 0.90, alpha: 1)),
-        // 翡翠青绿
-        (UIColor(red: 0.46, green: 0.92, blue: 0.32, alpha: 1), UIColor(red: 0.22, green: 0.74, blue: 0.20, alpha: 1)),
-        // 蜜桃橘粉
-        (UIColor(red: 1.00, green: 0.54, blue: 0.46, alpha: 1), UIColor(red: 0.94, green: 0.30, blue: 0.36, alpha: 1)),
-        // 冰川青蓝
-        (UIColor(red: 0.34, green: 0.86, blue: 0.98, alpha: 1), UIColor(red: 0.12, green: 0.60, blue: 0.86, alpha: 1)),
-        // 洋红紫
-        (UIColor(red: 0.92, green: 0.38, blue: 0.92, alpha: 1), UIColor(red: 0.68, green: 0.18, blue: 0.78, alpha: 1)),
-        // 暖阳琥珀
-        (UIColor(red: 1.00, green: 0.76, blue: 0.26, alpha: 1), UIColor(red: 0.94, green: 0.48, blue: 0.10, alpha: 1))
+    /// 35 只互不重复的经典动物图标（Unicode 13 及以前，iOS 17+ 全原生高清渲染）
+    private static let animalEmojis: [String] = [
+        "🦊", "🐼", "🐨", "🦁", "🐯", "🐶", "🐱",
+        "🐰", "🐻", "🐸", "🐙", "🐳", "🐬", "🦋",
+        "🐝", "🐢", "🦄", "🐧", "🦉", "🦩", "🦚",
+        "🦜", "🦔", "🐿️", "🦘", "🦒", "🐘", "🦛",
+        "🦓", "🦌", "🦥", "🦦", "🦈", "🦖", "🦕"
+    ]
+
+    /// 衬托动物图标的低饱和暗夜微光圆底色板（既保留苹果表盘的圆润精致感，又突出动物本身色彩）
+    private static let animalBackdropPalette: [(UIColor, UIColor)] = [
+        (UIColor(red: 0.24, green: 0.19, blue: 0.18, alpha: 1), UIColor(red: 0.12, green: 0.10, blue: 0.11, alpha: 1)),
+        (UIColor(red: 0.17, green: 0.22, blue: 0.24, alpha: 1), UIColor(red: 0.09, green: 0.12, blue: 0.15, alpha: 1)),
+        (UIColor(red: 0.19, green: 0.23, blue: 0.18, alpha: 1), UIColor(red: 0.10, green: 0.13, blue: 0.10, alpha: 1)),
+        (UIColor(red: 0.22, green: 0.19, blue: 0.26, alpha: 1), UIColor(red: 0.11, green: 0.10, blue: 0.15, alpha: 1)),
+        (UIColor(red: 0.25, green: 0.22, blue: 0.16, alpha: 1), UIColor(red: 0.13, green: 0.11, blue: 0.09, alpha: 1)),
+        (UIColor(red: 0.17, green: 0.20, blue: 0.26, alpha: 1), UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1)),
+        (UIColor(red: 0.25, green: 0.18, blue: 0.22, alpha: 1), UIColor(red: 0.13, green: 0.09, blue: 0.13, alpha: 1))
     ]
 
     static func makeSlots(rings: Int = 3) -> [WatchAppSlot] {
@@ -74,6 +63,7 @@ private enum WatchLauncherCatalog {
             return lhs.angle < rhs.angle
         }
 
+        var animalIndex = 0
         return coords.enumerated().map { index, coord in
             if coord.q == 0 && coord.r == 0 {
                 // 中心：蓝牙
@@ -83,6 +73,7 @@ private enum WatchLauncherCatalog {
                     axialR: coord.r,
                     title: "蓝牙",
                     systemImage: "dot.radiowaves.left.and.right",
+                    animalEmoji: nil,
                     topColor: UIColor(red: 0.34, green: 0.56, blue: 1.00, alpha: 1),
                     bottomColor: UIColor(red: 0.16, green: 0.32, blue: 0.96, alpha: 1),
                     action: .openTab(.bluetooth)
@@ -95,22 +86,25 @@ private enum WatchLauncherCatalog {
                     axialR: coord.r,
                     title: "轨迹",
                     systemImage: "map.fill",
+                    animalEmoji: nil,
                     topColor: UIColor(red: 0.28, green: 0.90, blue: 0.56, alpha: 1),
                     bottomColor: UIColor(red: 0.08, green: 0.68, blue: 0.38, alpha: 1),
                     action: .openTab(.track)
                 )
             } else {
-                // 待添加槽位：用六边形哈希分配缤纷渐变实心色，相邻图标绝不撞色，无加号占位符
-                let hash = ((coord.q * 5 + coord.r * 9 + 100) % palette.count + palette.count) % palette.count
-                let pair = palette[hash]
+                // 未设定槽位：使用互不重复的动物图标填充，配暗夜微光圆底
+                let emoji = animalEmojis[animalIndex % animalEmojis.count]
+                let backdrop = animalBackdropPalette[animalIndex % animalBackdropPalette.count]
+                animalIndex += 1
                 return WatchAppSlot(
                     id: index,
                     axialQ: coord.q,
                     axialR: coord.r,
                     title: nil,
                     systemImage: nil,
-                    topColor: pair.0,
-                    bottomColor: pair.1,
+                    animalEmoji: emoji,
+                    topColor: backdrop.0,
+                    bottomColor: backdrop.1,
                     action: .emptyPlaceholder
                 )
             }
@@ -133,7 +127,7 @@ struct WatchLauncherView: UIViewRepresentable {
     }
 }
 
-/// 单个圆形图标视图（纯色渐变圆球 / 带 SF Symbol 图标，原生 CoreAnimation 渲染）
+/// 单个圆形图标视图（已设定应用显示 SF Symbol，未设定槽位填充高清动物图标）
 private final class HoneycombIconView: UIView {
     let slot: WatchAppSlot
     let basePosition: CGPoint
@@ -142,6 +136,7 @@ private final class HoneycombIconView: UIView {
     private let gradientLayer = CAGradientLayer()
     private let sheenLayer = CAGradientLayer()
     private let symbolView = UIImageView()
+    private let emojiLabel = UILabel()
 
     init(slot: WatchAppSlot, basePosition: CGPoint, diameter: CGFloat) {
         self.slot = slot
@@ -153,27 +148,26 @@ private final class HoneycombIconView: UIView {
         layer.cornerRadius = diameter / 2.0
         layer.masksToBounds = true
 
-        // 主渐变色底
+        // 圆形渐变底
         gradientLayer.colors = [slot.topColor.cgColor, slot.bottomColor.cgColor]
         gradientLayer.startPoint = CGPoint(x: 0.2, y: 0.0)
         gradientLayer.endPoint = CGPoint(x: 0.85, y: 1.0)
         gradientLayer.frame = bounds
         layer.addSublayer(gradientLayer)
 
-        // 极柔和顶部玻璃高光，赋予圆球苹果原生润泽质感
+        // 柔和顶部玻璃高光
         sheenLayer.colors = [
-            UIColor.white.withAlphaComponent(0.24).cgColor,
+            UIColor.white.withAlphaComponent(slot.animalEmoji == nil ? 0.24 : 0.14).cgColor,
             UIColor.white.withAlphaComponent(0.0).cgColor
         ]
         sheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.55)
+        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.52)
         sheenLayer.frame = bounds
         layer.addSublayer(sheenLayer)
 
-        layer.borderWidth = 0.5
-        layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        layer.borderWidth = 0.6
+        layer.borderColor = UIColor.white.withAlphaComponent(slot.animalEmoji == nil ? 0.16 : 0.12).cgColor
 
-        // 已接入功能的应用显示清晰白色图标；待添加槽位保持纯粹彩色圆球，无加号
         if let iconName = slot.systemImage {
             let config = UIImage.SymbolConfiguration(pointSize: diameter * 0.42, weight: .semibold)
             symbolView.image = UIImage(systemName: iconName, withConfiguration: config)
@@ -181,6 +175,13 @@ private final class HoneycombIconView: UIView {
             symbolView.contentMode = .center
             symbolView.frame = bounds
             addSubview(symbolView)
+        } else if let emoji = slot.animalEmoji {
+            emojiLabel.text = emoji
+            emojiLabel.textAlignment = .center
+            emojiLabel.font = UIFont.systemFont(ofSize: diameter * 0.56)
+            emojiLabel.frame = bounds
+            emojiLabel.contentScaleFactor = UIScreen.main.scale * 1.2
+            addSubview(emojiLabel)
         }
     }
 
@@ -357,7 +358,6 @@ final class HoneycombScrollStageView: UIView, UIScrollViewDelegate {
             let scale = sMin + sSpan * sech2
 
             // 2. 精确解析积分径向位置：R(r) = sMin * r + (sMax - sMin) * (L / k) * tanh(k * r / L)
-            // 保证从中心到边缘相邻图标始终紧密贴合、零重叠、零尴尬大黑缝
             let compressedDist: Double
             if dist > 0.001 {
                 compressedDist = sMin * dist + sSpan * (lensRadius / k) * tanh(u)
@@ -414,7 +414,6 @@ final class HoneycombScrollStageView: UIView, UIScrollViewDelegate {
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         let tapPoint = recognizer.location(in: stageView)
 
-        // 从最上层（放大最大）往下命中被点击的圆形图标
         let sorted = iconViews.sorted { $0.currentScale > $1.currentScale }
         guard let hit = sorted.first(where: { iconView in
             guard iconView.alpha > 0.15 else { return false }
@@ -429,7 +428,6 @@ final class HoneycombScrollStageView: UIView, UIScrollViewDelegate {
         let distFromCenter = hypot(hit.center.x - centerPoint.x, hit.center.y - centerPoint.y)
 
         if distFromCenter > 22.0 {
-            // 点击周围图标：丝滑滚到正中心放大
             impactFeedback.impactOccurred()
             let target = CGPoint(
                 x: scrollExtent + hit.basePosition.x,
@@ -439,7 +437,6 @@ final class HoneycombScrollStageView: UIView, UIScrollViewDelegate {
             return
         }
 
-        // 点击已在正中心放大的图标：清脆弹性按压反馈并执行动作
         animateIconBounce(hit)
         switch hit.slot.action {
         case .openTab(let tab):
