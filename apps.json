@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.17",
+          "buildVersion": "17",
+          "date": "2026-12-14T13:00:24Z",
+          "localizedDescription": "Add project implementation and sync log (PROJECT_SYNC.md)",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-17/HelloiPhone.ipa",
+          "size": 552214,
+          "sha256": "0003938f4e66792393b67d2dc3b2bfef0c26e27c43b97add7c8b76f974ccc802",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.16",
           "buildVersion": "16",
           "date": "2026-12-14T06:27:24Z",
