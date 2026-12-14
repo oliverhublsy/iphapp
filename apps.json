@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.20",
+          "buildVersion": "20",
+          "date": "2026-12-14T14:30:35Z",
+          "localizedDescription": "Rebuild Watch honeycomb launcher with 120Hz UIScrollView physics, solid colorful icons, and reorder tabs",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-20/HelloiPhone.ipa",
+          "size": 566369,
+          "sha256": "d2499b278f729800db2823b33d6c6bc9c93a5d8caf011418923170c4d49b0cc0",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.19",
           "buildVersion": "19",
           "date": "2026-12-14T14:20:54Z",
