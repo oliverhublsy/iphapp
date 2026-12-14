@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.19",
+          "buildVersion": "19",
+          "date": "2026-12-14T14:20:54Z",
+          "localizedDescription": "Switch default macOS runner to macos-26-intel and speed up XcodeGen install",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-19/HelloiPhone.ipa",
+          "size": 592532,
+          "sha256": "a6b07d5b423073e48c6cca20b3f1cd2e5874c6b1724dd4cfee2953088c0c7839",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.18",
           "buildVersion": "18",
           "date": "2026-12-14T14:14:48Z",
