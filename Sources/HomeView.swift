@@ -3,7 +3,7 @@ import UIKit
 
 /// 首页：
 /// - 顶部第一行：实时天气动态背景「下班听歌」卡片（点击放彩带并跳转网易云私人漫游）
-/// - 中间核心区：Apple Watch 蜂窝圆形表盘应用启动器（拖动哪一个图标到中心，哪一个就会放大）
+/// - 中间核心区：苹果官方风格的 120Hz 原生蜂窝表盘（纯黑沉浸背景 + 缤纷实心圆形图标 + 拖动球面缩放与磁吸）
 /// - 最底下一行：居中灰色 7 天循环倒计时
 struct HomeView: View {
     @ObservedObject var weatherManager: WeatherManager
@@ -17,10 +17,6 @@ struct HomeView: View {
     // 彩带礼花触发状态
     @State private var confettiBurst: ConfettiBurst? = nil
     @State private var isLaunching = false
-
-    // 空图标点击轻量提示
-    @State private var slotToast: String? = nil
-    @State private var slotToastID = UUID()
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -83,17 +79,11 @@ struct HomeView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
 
-                // 中间核心区：Apple Watch 蜂窝表盘效果
-                WatchLauncherView(
-                    onOpenTab: { tab in
-                        selectedTab = tab
-                    },
-                    onEmptySlotTap: { slot in
-                        showSlotToast("\(slot.displayTitle)（预留应用位）")
-                    }
-                )
+                // 中间核心区：Apple Watch 蜂窝桌面
+                WatchLauncherView { tab in
+                    selectedTab = tab
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.vertical, 10)
 
                 // 最底下一行：居中灰色 7 天循环倒计时
                 Text("倒计时 \(countdownText)")
@@ -101,26 +91,6 @@ struct HomeView: View {
                     .monospacedDigit()
                     .foregroundStyle(BLEPalette.labelGray)
                     .padding(.bottom, 14)
-            }
-
-            // 轻量提示 Toast
-            if let toast = slotToast {
-                VStack {
-                    Spacer()
-                    Text(toast)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .overlay {
-                            Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.7)
-                        }
-                        .padding(.bottom, 52)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             // 彩带礼花动效层（不阻挡任何点击）
@@ -131,22 +101,7 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            ZStack {
-                BLEPalette.background
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.08, green: 0.11, blue: 0.18).opacity(0.45),
-                        Color.black
-                    ],
-                    center: .center,
-                    startRadius: 20,
-                    endRadius: 360
-                )
-            }
-            .ignoresSafeArea()
-        }
-        .animation(.easeOut(duration: 0.22), value: slotToast)
+        .background(BLEPalette.background.ignoresSafeArea())
         .onAppear {
             if originTimestamp <= 0 {
                 originTimestamp = Date().timeIntervalSince1970
@@ -159,17 +114,6 @@ struct HomeView: View {
         }
         .alert("无法打开网易云音乐", isPresented: $showOpenFailedAlert) {
             Button("好", role: .cancel) {}
-        }
-    }
-
-    private func showSlotToast(_ message: String) {
-        let currentID = UUID()
-        slotToastID = currentID
-        slotToast = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if slotToastID == currentID {
-                slotToast = nil
-            }
         }
     }
 

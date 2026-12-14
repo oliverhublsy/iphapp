@@ -2,8 +2,8 @@ import SwiftUI
 
 enum AppTab: Hashable {
     case home
-    case track
     case bluetooth
+    case track
 }
 
 struct ContentView: View {
@@ -28,6 +28,12 @@ struct ContentView: View {
             }
             .tag(AppTab.home)
 
+            BluetoothRootView(manager: bluetoothManager)
+                .tabItem {
+                    Label("蓝牙", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .tag(AppTab.bluetooth)
+
             TrackView(
                 trackManager: trackManager,
                 roadManager: roadManager,
@@ -38,12 +44,6 @@ struct ContentView: View {
                 Label("轨迹", systemImage: "map.fill")
             }
             .tag(AppTab.track)
-
-            BluetoothRootView(manager: bluetoothManager)
-                .tabItem {
-                    Label("蓝牙", systemImage: "dot.radiowaves.left.and.right")
-                }
-                .tag(AppTab.bluetooth)
         }
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
