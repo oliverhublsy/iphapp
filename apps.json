@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.26",
+          "buildVersion": "26",
+          "date": "2026-12-15T03:04:26Z",
+          "localizedDescription": "Remove 7-day countdown on Home and add single-char weekday before temperature",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-26/HelloiPhone.ipa",
+          "size": 895525,
+          "sha256": "7b40e955c924f0e43d0f52e8c71b0297391b302e616c82a739b1436bca53c7f6",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.25",
           "buildVersion": "25",
           "date": "2026-12-15T02:58:41Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-17/HelloiPhone.ipa",
           "size": 552214,
           "sha256": "0003938f4e66792393b67d2dc3b2bfef0c26e27c43b97add7c8b76f974ccc802",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.16",
-          "buildVersion": "16",
-          "date": "2026-12-14T06:27:24Z",
-          "localizedDescription": "Add SideStore source auto-release workflow",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-16/HelloiPhone.ipa",
-          "size": 552213,
-          "sha256": "2cdc1a40b917433d45005eebbb911f55efb044fa75864eae0bae9f42eb23f2c3",
           "minOSVersion": "17.0"
         }
       ],
