@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.25",
+          "buildVersion": "25",
+          "date": "2026-12-15T02:58:41Z",
+          "localizedDescription": "Change two-finger drag in sheep pasture to 2.5D camera pitch tilt and yaw rotation",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-25/HelloiPhone.ipa",
+          "size": 896158,
+          "sha256": "6c165516709a0e0a4d1a0799155d2b29a12bf1b28db70b7fc67d586f9c0e1b59",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.24",
           "buildVersion": "24",
           "date": "2026-12-15T02:32:00Z",
