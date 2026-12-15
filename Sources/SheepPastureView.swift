@@ -195,7 +195,6 @@ final class SheepPastureStageView: UIView {
         didSet {
             if oldValue != weatherKind {
                 configureWeatherState()
-                updateSkyColors()
             }
         }
     }
@@ -205,19 +204,19 @@ final class SheepPastureStageView: UIView {
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsedTime: CGFloat = 0
 
-    // 三层 2.5D 舞台：天空地平线层 -> GPU 3D 透视地形层 -> 立体直立前景绘制层
-    private let skyLayer = CAGradientLayer()
+    // 两层无穿帮 2.5D 舞台：GPU 3D 无限草场地形层 (z=1500) -> 立体直立前景绘制层 (z=4000)
+    // zPosition 留足安全间距，彻底杜绝 Core Animation 3D 倾斜时与背景/前景发生 Z 轴相交分层！
     private let terrainLayer = CALayer()
     private let foregroundCanvas = PastureForegroundCanvasView()
 
-    // 静态手绘地形离屏缓存
+    // 静态手绘无限草场离屏缓存
     private var terrainCache: UIImage?
     private var cachedBoundsSize: CGSize = .zero
     private var worldSize: CGSize = .zero
 
-    // 双指视角俯仰角 & 偏航角状态（不再是平面平移，而是真 2.5D 俯视角度变换！）
-    private var cameraPitchDeg: CGFloat = 18.0       // 0° = 垂直正俯视, 54° = 斜视立体牧场视角
-    private var cameraYawDeg: CGFloat = 0.0          // -42° ~ +42° 左右旋转观察角度
+    // 双指视角俯仰角 & 偏航角状态（真 2.5D 无限草场俯视角度变换）
+    private var cameraPitchDeg: CGFloat = 15.0       // 0° = 垂直正俯视, 45° = 立体斜视无限草场
+    private var cameraYawDeg: CGFloat = 0.0          // -180° ~ +180° 全周顺滑旋转
     private var pitchVelocity: CGFloat = 0
     private var yawVelocity: CGFloat = 0
     private var angleHudAlpha: CGFloat = 0
@@ -271,14 +270,11 @@ final class SheepPastureStageView: UIView {
         clipsToBounds = true
         isMultipleTouchEnabled = true
 
-        skyLayer.zPosition = 0
-        layer.addSublayer(skyLayer)
-
-        terrainLayer.zPosition = 1
+        terrainLayer.zPosition = 1500
         terrainLayer.contentsGravity = .resize
         layer.addSublayer(terrainLayer)
 
-        foregroundCanvas.layer.zPosition = 2
+        foregroundCanvas.layer.zPosition = 4000
         foregroundCanvas.drawHandler = { [weak self] cg, rect in
             self?.drawForegroundScene(in: cg, rect: rect)
         }
@@ -286,7 +282,6 @@ final class SheepPastureStageView: UIView {
 
         setupTreesAndClouds()
         configureWeatherState()
-        updateSkyColors()
 
         backupObserver = NotificationCenter.default.addObserver(
             forName: .xiaooDidRestoreBackup,
@@ -338,21 +333,21 @@ final class SheepPastureStageView: UIView {
         guard bounds.width > 10, bounds.height > 10 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        skyLayer.frame = bounds
         foregroundCanvas.frame = bounds
         CATransaction.commit()
 
         if bounds.size != cachedBoundsSize {
             let previousWorld = worldSize
             cachedBoundsSize = bounds.size
-            // 地形略大于屏幕，确保大俯角倾斜或偏航旋转时边缘自然衔接不穿帮
-            worldSize = CGSize(width: bounds.width * 1.48, height: bounds.height * 1.48)
+            // 无限大草场正方形画布（2.6 倍最长边）：保证在任意 0°~45° 俯角和 360° 旋转下，屏幕四角永远全部落在草场内部，绝不露边、绝不出现蓝色天空分层！
+            let extent = max(bounds.width, bounds.height) * 2.6
+            worldSize = CGSize(width: extent, height: extent)
             terrainCache = renderStaticTerrain(size: worldSize)
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             terrainLayer.contents = terrainCache?.cgImage
-            terrainLayer.contentsScale = UIScreen.main.scale
+            terrainLayer.contentsScale = terrainCache?.scale ?? 1.0
             terrainLayer.bounds = CGRect(origin: .zero, size: worldSize)
             terrainLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
             CATransaction.commit()
@@ -377,7 +372,7 @@ final class SheepPastureStageView: UIView {
     }
 
     private var perspectiveDistance: CGFloat {
-        max(bounds.height * 1.35, 860)
+        max(bounds.height * 1.70, 1150)
     }
 
     private var pitchRadians: CGFloat {
@@ -388,45 +383,31 @@ final class SheepPastureStageView: UIView {
         cameraYawDeg * CGFloat.pi / 180.0
     }
 
-    private func updateSkyColors() {
-        let colors: [CGColor]
-        switch weatherKind {
-        case .clearNight:
-            colors = [
-                UIColor(red: 0.04, green: 0.08, blue: 0.22, alpha: 1).cgColor,
-                UIColor(red: 0.12, green: 0.19, blue: 0.36, alpha: 1).cgColor,
-                UIColor(red: 0.16, green: 0.25, blue: 0.34, alpha: 1).cgColor
-            ]
-        case .rain, .thunderstorm:
-            colors = [
-                UIColor(red: 0.22, green: 0.28, blue: 0.36, alpha: 1).cgColor,
-                UIColor(red: 0.38, green: 0.45, blue: 0.52, alpha: 1).cgColor,
-                UIColor(red: 0.44, green: 0.54, blue: 0.48, alpha: 1).cgColor
-            ]
-        case .cloudy, .fog:
-            colors = [
-                UIColor(red: 0.56, green: 0.66, blue: 0.76, alpha: 1).cgColor,
-                UIColor(red: 0.76, green: 0.83, blue: 0.88, alpha: 1).cgColor,
-                UIColor(red: 0.66, green: 0.78, blue: 0.64, alpha: 1).cgColor
-            ]
-        case .snow:
-            colors = [
-                UIColor(red: 0.62, green: 0.76, blue: 0.88, alpha: 1).cgColor,
-                UIColor(red: 0.84, green: 0.90, blue: 0.96, alpha: 1).cgColor,
-                UIColor(red: 0.78, green: 0.86, blue: 0.82, alpha: 1).cgColor
-            ]
-        default:
-            colors = [
-                UIColor(red: 0.35, green: 0.69, blue: 0.96, alpha: 1).cgColor,
-                UIColor(red: 0.69, green: 0.87, blue: 0.98, alpha: 1).cgColor,
-                UIColor(red: 0.64, green: 0.84, blue: 0.62, alpha: 1).cgColor
-            ]
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        skyLayer.colors = colors
-        skyLayer.locations = [0.0, 0.42, 1.0]
-        CATransaction.commit()
+    /// 居中核心牧场区域（与屏幕比例一致，四周向外无限延伸为无边草场）
+    private func coreMeadowRect(in size: CGSize) -> CGRect {
+        let mw = max(bounds.width, 360) * 1.12
+        let mh = max(bounds.height, 740) * 1.12
+        return CGRect(
+            x: (size.width - mw) * 0.5,
+            y: (size.height - mh) * 0.5,
+            width: mw,
+            height: mh
+        )
+    }
+
+    private func treeWorldCenter(for tree: PastureTree, in size: CGSize) -> CGPoint {
+        let meadow = coreMeadowRect(in: size)
+        return CGPoint(
+            x: meadow.minX + meadow.width * tree.normalizedPos.x,
+            y: meadow.minY + meadow.height * tree.normalizedPos.y
+        )
+    }
+
+    private func normalizedYaw(_ deg: CGFloat) -> CGFloat {
+        var a = deg.truncatingRemainder(dividingBy: 360.0)
+        if a > 180.0 { a -= 360.0 }
+        if a <= -180.0 { a += 360.0 }
+        return a
     }
 
     private func applyTerrainPerspectiveTransform() {
@@ -490,17 +471,19 @@ final class SheepPastureStageView: UIView {
         (worldSize.width > 10 && worldSize.height > 10) ? worldSize : bounds.size
     }
 
-    // MARK: - 地形几何定义（精准呼应参考视频：左侧蜿蜒天蓝小溪 + 偏右奶油土路 + 右下金黄麦田 + 蓬松树群 + 粉红樱花树）
+    // MARK: - 无限草场地形几何定义（核心牧场四周无缝向外无限延展：左侧蜿蜒小溪 + 偏右奶油土路 + 右下金黄麦田）
     private func streamCenterX(at y: CGFloat, in size: CGSize) -> CGFloat {
-        let t = y / max(size.height, 1)
-        let base = size.width * 0.19
-        let wave1 = sin(t * CGFloat.pi * 2.15 + 0.4) * size.width * 0.055
-        let wave2 = cos(t * CGFloat.pi * 1.1) * size.width * 0.02
+        let meadow = coreMeadowRect(in: size)
+        let t = (y - meadow.minY) / max(meadow.height, 1)
+        let base = meadow.minX + meadow.width * 0.19
+        let wave1 = sin(t * CGFloat.pi * 2.15 + 0.4) * meadow.width * 0.055
+        let wave2 = cos(t * CGFloat.pi * 1.1) * meadow.width * 0.02
         return base + wave1 + wave2
     }
 
     private func streamHalfWidth(in size: CGSize) -> CGFloat {
-        max(18, size.width * 0.055)
+        let meadow = coreMeadowRect(in: size)
+        return max(18, meadow.width * 0.055)
     }
 
     private func isInStream(_ pt: CGPoint, in size: CGSize, margin: CGFloat = 0) -> Bool {
@@ -509,24 +492,26 @@ final class SheepPastureStageView: UIView {
     }
 
     private func roadCenterX(at y: CGFloat, in size: CGSize) -> CGFloat {
-        let t = y / max(size.height, 1)
-        let base = size.width * 0.65
-        let curve = sin(t * CGFloat.pi * 1.25 - 0.5) * size.width * 0.055 + (t - 0.5) * size.width * 0.05
+        let meadow = coreMeadowRect(in: size)
+        let t = (y - meadow.minY) / max(meadow.height, 1)
+        let base = meadow.minX + meadow.width * 0.65
+        let curve = sin(t * CGFloat.pi * 1.25 - 0.5) * meadow.width * 0.055 + sin(t * 0.7) * meadow.width * 0.04
         return base + curve
     }
 
     private func roadHalfWidth(in size: CGSize) -> CGFloat {
-        max(11, size.width * 0.032)
+        let meadow = coreMeadowRect(in: size)
+        return max(11, meadow.width * 0.032)
     }
 
     private func playableBounds(in size: CGSize) -> CGRect {
-        let insetX: CGFloat = 32
-        let insetY: CGFloat = 44
+        let meadow = coreMeadowRect(in: size)
+        let expanded = meadow.insetBy(dx: -80, dy: -80)
         return CGRect(
-            x: insetX,
-            y: insetY,
-            width: max(60, size.width - insetX * 2),
-            height: max(120, size.height - insetY * 2)
+            x: max(40, expanded.minX),
+            y: max(40, expanded.minY),
+            width: min(size.width - 80, expanded.width),
+            height: min(size.height - 80, expanded.height)
         )
     }
 
@@ -550,10 +535,12 @@ final class SheepPastureStageView: UIView {
     }
 
     private func spawnInitialBlackBall(in size: CGSize) {
-        blackBallDog = BlackBallDogAgent(pos: CGPoint(x: size.width * 0.50, y: size.height * 0.48))
+        let meadow = coreMeadowRect(in: size)
+        blackBallDog = BlackBallDogAgent(pos: CGPoint(x: meadow.minX + meadow.width * 0.50, y: meadow.minY + meadow.height * 0.48))
     }
 
     private func loadOrSpawnPastureProps(in size: CGSize) {
+        let meadow = coreMeadowRect(in: size)
         if let saved = PastureStorage.load() {
             trees = saved.trees.map {
                 PastureTree(
@@ -565,7 +552,7 @@ final class SheepPastureStageView: UIView {
             }
             grassTufts = saved.grassTufts.map {
                 GrassTuft(
-                    pos: CGPoint(x: size.width * CGFloat($0.normalizedX), y: size.height * CGFloat($0.normalizedY)),
+                    pos: CGPoint(x: meadow.minX + meadow.width * CGFloat($0.normalizedX), y: meadow.minY + meadow.height * CGFloat($0.normalizedY)),
                     amount: CGFloat($0.amount),
                     growProgress: 1.0
                 )
@@ -585,6 +572,7 @@ final class SheepPastureStageView: UIView {
     private func persistPastureProps() {
         let size = activeWorldSize()
         guard size.width > 10, size.height > 10 else { return }
+        let meadow = coreMeadowRect(in: size)
         let savedTrees = trees.map {
             SavedPastureTree(
                 id: $0.id,
@@ -597,8 +585,8 @@ final class SheepPastureStageView: UIView {
         let savedGrass = grassTufts.map {
             SavedGrassTuft(
                 id: $0.id,
-                normalizedX: Double($0.pos.x / size.width),
-                normalizedY: Double($0.pos.y / size.height),
+                normalizedX: Double(($0.pos.x - meadow.minX) / max(meadow.width, 1)),
+                normalizedY: Double(($0.pos.y - meadow.minY) / max(meadow.height, 1)),
                 amount: Double($0.amount)
             )
         }
@@ -675,10 +663,11 @@ final class SheepPastureStageView: UIView {
             UIColor(red: 0.99, green: 0.99, blue: 0.98, alpha: 1)
         ]
 
+        let meadow = coreMeadowRect(in: size)
         sheepList = []
         for idx in 0..<normalizedSpots.count {
             let p = normalizedSpots[idx]
-            let pos = CGPoint(x: size.width * p.x, y: size.height * p.y)
+            let pos = CGPoint(x: meadow.minX + meadow.width * p.x, y: meadow.minY + meadow.height * p.y)
             let scale: CGFloat = (idx == 4 || idx == 8) ? 0.86 : CGFloat.random(in: 0.96...1.12)
             let sheep = SheepAgent(
                 id: idx,
@@ -710,9 +699,10 @@ final class SheepPastureStageView: UIView {
     }
 
     private func spawnInitialGrass(in size: CGSize) {
+        let meadow = coreMeadowRect(in: size)
         grassTufts = [
-            GrassTuft(pos: CGPoint(x: size.width * 0.42, y: size.height * 0.52), amount: 1.0, growProgress: 1.0),
-            GrassTuft(pos: CGPoint(x: size.width * 0.77, y: size.height * 0.39), amount: 1.0, growProgress: 1.0)
+            GrassTuft(pos: CGPoint(x: meadow.minX + meadow.width * 0.42, y: meadow.minY + meadow.height * 0.52), amount: 1.0, growProgress: 1.0),
+            GrassTuft(pos: CGPoint(x: meadow.minX + meadow.width * 0.77, y: meadow.minY + meadow.height * 0.39), amount: 1.0, growProgress: 1.0)
         ]
     }
 
@@ -753,8 +743,8 @@ final class SheepPastureStageView: UIView {
         }
 
         if abs(pitchVelocity) > 0.5 || abs(yawVelocity) > 0.5 {
-            cameraPitchDeg = min(54.0, max(0.0, cameraPitchDeg + pitchVelocity * dt))
-            cameraYawDeg = min(42.0, max(-42.0, cameraYawDeg + yawVelocity * dt))
+            cameraPitchDeg = min(45.0, max(0.0, cameraPitchDeg + pitchVelocity * dt))
+            cameraYawDeg = normalizedYaw(cameraYawDeg + yawVelocity * dt)
             let decay = pow(0.03, dt)
             pitchVelocity *= decay
             yawVelocity *= decay
@@ -779,13 +769,13 @@ final class SheepPastureStageView: UIView {
     }
 
     private func updateClouds(dt: CGFloat) {
-        let w = activeWorldSize().width
-        guard w > 0 else { return }
+        let meadow = coreMeadowRect(in: activeWorldSize())
+        guard meadow.width > 0 else { return }
         let speedMultiplier: CGFloat = (weatherKind == .thunderstorm || weatherKind == .rain) ? 1.85 : 1.0
         for i in clouds.indices {
             clouds[i].x += clouds[i].speed * speedMultiplier * dt
-            if clouds[i].x > w + 120 {
-                clouds[i].x = -120
+            if clouds[i].x > meadow.width + 140 {
+                clouds[i].x = -140
             }
         }
     }
@@ -1731,15 +1721,15 @@ final class SheepPastureStageView: UIView {
             let dy = mid.y - lastPanMidpoint.y
             let dt = max(0.004, now - lastPanTimestamp)
 
-            // 双指上推 -> 增大俯角（从垂直俯视 0° 变为立体斜视 54°）；下滑 -> 回到垂直俯视
-            let deltaPitch = -dy * 0.24
-            // 双指左右拖 -> 左右偏航旋转观察角度（-42° ~ +42°）
-            let deltaYaw = dx * 0.18
+            // 双指上推 -> 增大俯角（0° 垂直正俯视 ~ 45° 立体斜视无限草场）；下滑 -> 回到垂直俯视
+            let deltaPitch = -dy * 0.22
+            // 双指往右拖 -> 视角同步往右转（保持手势方向与视角方向一致），全周 360° 无边界顺滑旋转
+            let deltaYaw = -dx * 0.22
 
-            cameraPitchDeg = min(54.0, max(0.0, cameraPitchDeg + deltaPitch))
-            cameraYawDeg = min(42.0, max(-42.0, cameraYawDeg + deltaYaw))
-            pitchVelocity = deltaPitch / CGFloat(dt) * 0.35
-            yawVelocity = deltaYaw / CGFloat(dt) * 0.35
+            cameraPitchDeg = min(45.0, max(0.0, cameraPitchDeg + deltaPitch))
+            cameraYawDeg = normalizedYaw(cameraYawDeg + deltaYaw)
+            pitchVelocity = deltaPitch / CGFloat(dt) * 0.32
+            yawVelocity = deltaYaw / CGFloat(dt) * 0.32
 
             lastPanMidpoint = mid
             lastPanTimestamp = now
@@ -1928,7 +1918,7 @@ final class SheepPastureStageView: UIView {
     private func treeHitIndex(at worldPt: CGPoint) -> Int? {
         let size = activeWorldSize()
         for i in trees.indices.reversed() {
-            let treeCenter = CGPoint(x: size.width * trees[i].normalizedPos.x, y: size.height * trees[i].normalizedPos.y)
+            let treeCenter = treeWorldCenter(for: trees[i], in: size)
             if hypot(worldPt.x - treeCenter.x, worldPt.y - treeCenter.y) <= trees[i].radius + 14 {
                 return i
             }
@@ -1939,11 +1929,12 @@ final class SheepPastureStageView: UIView {
     private func plantTree(at worldPt: CGPoint) {
         let size = activeWorldSize()
         guard size.width > 10, size.height > 10 else { return }
+        let meadow = coreMeadowRect(in: size)
         let isSakura = Int.random(in: 0..<4) == 0
         let radius = CGFloat.random(in: 20...27)
         let norm = CGPoint(
-            x: min(max(worldPt.x / size.width, 0.05), 0.95),
-            y: min(max(worldPt.y / size.height, 0.06), 0.94)
+            x: (worldPt.x - meadow.minX) / max(meadow.width, 1),
+            y: (worldPt.y - meadow.minY) / max(meadow.height, 1)
         )
         let newTree = PastureTree(
             id: UUID(),
@@ -1992,7 +1983,7 @@ final class SheepPastureStageView: UIView {
 
         // 2. 轻点某棵树：摇晃掉叶；连续点满 5 下删除这棵树！
         if let i = treeHitIndex(at: pt) {
-            let treeCenter = CGPoint(x: size.width * trees[i].normalizedPos.x, y: size.height * trees[i].normalizedPos.y)
+            let treeCenter = treeWorldCenter(for: trees[i], in: size)
             let now = CACurrentMediaTime()
             if now - trees[i].lastTapTime > 4.0 {
                 trees[i].tapCount = 1
@@ -2317,10 +2308,11 @@ final class SheepPastureStageView: UIView {
         particles.removeAll { $0.age >= $0.life }
     }
 
-    // MARK: - 静态微缩黏土牧场地形离屏渲染（完美还原视频配色与纹理）
+    // MARK: - 无限延伸微缩黏土牧场地形离屏渲染（全视角无边草场，绝不露边、无天空分层）
     private func renderStaticTerrain(size: CGSize) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
-        format.scale = UIScreen.main.scale
+        // 无限大草场使用 1.25x 安全分辨率，既清晰顺滑又严控内存占用
+        format.scale = min(UIScreen.main.scale, 1.25)
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
 
@@ -2328,43 +2320,62 @@ final class SheepPastureStageView: UIView {
             let cg = ctx.cgContext
             let w = size.width
             let h = size.height
+            let meadow = coreMeadowRect(in: size)
+            let mx = meadow.minX
+            let my = meadow.minY
+            let mw = meadow.width
+            let mh = meadow.height
 
-            // 1. 温暖阳光基底草坪渐变
+            // 1. 无边温暖阳光基底草坪渐变（铺满整个 2.6× 无限草场）
             let bgColors = [
-                UIColor(red: 0.54, green: 0.74, blue: 0.29, alpha: 1).cgColor,
+                UIColor(red: 0.53, green: 0.73, blue: 0.28, alpha: 1).cgColor,
                 UIColor(red: 0.47, green: 0.68, blue: 0.24, alpha: 1).cgColor,
-                UIColor(red: 0.43, green: 0.64, blue: 0.22, alpha: 1).cgColor
+                UIColor(red: 0.44, green: 0.65, blue: 0.22, alpha: 1).cgColor
             ] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bgColors, locations: [0, 0.55, 1]) {
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bgColors, locations: [0, 0.52, 1]) {
                 cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: w, y: h), options: [])
             }
 
-            // 2. 分块明暗草坪田块（呼应参考视频里层次丰富的绿色农田色块）
+            // 2. 四周延展的大面积自然明暗草场田块（无论旋转或大俯角都望不到边际）
+            let outerPatches: [(rect: CGRect, color: UIColor)] = [
+                (CGRect(x: mx - mw * 0.85, y: my - mh * 0.55, width: mw * 1.15, height: mh * 0.95), UIColor(red: 0.56, green: 0.75, blue: 0.29, alpha: 0.62)),
+                (CGRect(x: mx + mw * 0.55, y: my - mh * 0.70, width: mw * 1.25, height: mh * 0.98), UIColor(red: 0.43, green: 0.64, blue: 0.21, alpha: 0.55)),
+                (CGRect(x: mx - mw * 0.90, y: my + mh * 0.55, width: mw * 1.10, height: mh * 0.95), UIColor(red: 0.44, green: 0.65, blue: 0.22, alpha: 0.58)),
+                (CGRect(x: mx + mw * 0.45, y: my + mh * 0.75, width: mw * 1.30, height: mh * 0.95), UIColor(red: 0.55, green: 0.74, blue: 0.28, alpha: 0.62)),
+                (CGRect(x: mx - mw * 0.20, y: my - mh * 0.92, width: mw * 1.20, height: mh * 0.85), UIColor(red: 0.57, green: 0.76, blue: 0.30, alpha: 0.56))
+            ]
+            for op in outerPatches {
+                let p = UIBezierPath(roundedRect: op.rect, cornerRadius: 90)
+                op.color.setFill()
+                p.fill()
+            }
+
+            // 3. 核心牧场分块明暗草坪田块
             let patch1 = UIBezierPath()
-            patch1.move(to: CGPoint(x: w * 0.20, y: 0))
-            patch1.addLine(to: CGPoint(x: w * 0.60, y: 0))
-            patch1.addQuadCurve(to: CGPoint(x: w * 0.62, y: h * 0.45), controlPoint: CGPoint(x: w * 0.68, y: h * 0.24))
-            patch1.addQuadCurve(to: CGPoint(x: w * 0.18, y: h * 0.40), controlPoint: CGPoint(x: w * 0.42, y: h * 0.47))
+            patch1.move(to: CGPoint(x: mx + mw * 0.20, y: my - mh * 0.25))
+            patch1.addLine(to: CGPoint(x: mx + mw * 0.60, y: my - mh * 0.25))
+            patch1.addQuadCurve(to: CGPoint(x: mx + mw * 0.62, y: my + mh * 0.45), controlPoint: CGPoint(x: mx + mw * 0.68, y: my + mh * 0.24))
+            patch1.addQuadCurve(to: CGPoint(x: mx + mw * 0.18, y: my + mh * 0.40), controlPoint: CGPoint(x: mx + mw * 0.42, y: my + mh * 0.47))
             patch1.close()
             UIColor(red: 0.58, green: 0.77, blue: 0.30, alpha: 0.75).setFill()
             patch1.fill()
 
             let patch2 = UIBezierPath()
-            patch2.move(to: CGPoint(x: w * 0.64, y: h * 0.38))
-            patch2.addLine(to: CGPoint(x: w, y: h * 0.32))
-            patch2.addLine(to: CGPoint(x: w, y: h * 0.70))
-            patch2.addQuadCurve(to: CGPoint(x: w * 0.64, y: h * 0.66), controlPoint: CGPoint(x: w * 0.80, y: h * 0.64))
+            patch2.move(to: CGPoint(x: mx + mw * 0.64, y: my + mh * 0.38))
+            patch2.addLine(to: CGPoint(x: mx + mw * 1.45, y: my + mh * 0.30))
+            patch2.addLine(to: CGPoint(x: mx + mw * 1.45, y: my + mh * 0.72))
+            patch2.addQuadCurve(to: CGPoint(x: mx + mw * 0.64, y: my + mh * 0.66), controlPoint: CGPoint(x: mx + mw * 0.85, y: my + mh * 0.64))
             patch2.close()
             UIColor(red: 0.56, green: 0.75, blue: 0.28, alpha: 0.72).setFill()
             patch2.fill()
 
-            // 3. 右下角温暖金黄麦田（精准还原参考图右下角）
+            // 4. 右下角温暖金黄麦田（顺着边缘自然延伸）
             let wheatPath = UIBezierPath()
-            wheatPath.move(to: CGPoint(x: w * 0.62, y: h * 0.66))
-            wheatPath.addQuadCurve(to: CGPoint(x: w * 0.82, y: h * 0.72), controlPoint: CGPoint(x: w * 0.73, y: h * 0.67))
-            wheatPath.addLine(to: CGPoint(x: w, y: h * 0.86))
-            wheatPath.addLine(to: CGPoint(x: w, y: h))
-            wheatPath.addLine(to: CGPoint(x: w * 0.54, y: h))
+            wheatPath.move(to: CGPoint(x: mx + mw * 0.62, y: my + mh * 0.66))
+            wheatPath.addQuadCurve(to: CGPoint(x: mx + mw * 0.90, y: my + mh * 0.72), controlPoint: CGPoint(x: mx + mw * 0.76, y: my + mh * 0.67))
+            wheatPath.addLine(to: CGPoint(x: mx + mw * 1.40, y: my + mh * 0.92))
+            wheatPath.addLine(to: CGPoint(x: mx + mw * 1.35, y: my + mh * 1.35))
+            wheatPath.addLine(to: CGPoint(x: mx + mw * 0.54, y: my + mh * 1.28))
             wheatPath.close()
             cg.saveGState()
             wheatPath.addClip()
@@ -2373,84 +2384,79 @@ final class SheepPastureStageView: UIView {
                 UIColor(red: 0.77, green: 0.63, blue: 0.26, alpha: 1).cgColor
             ] as CFArray
             if let wGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: wheatColors, locations: [0, 1]) {
-                cg.drawLinearGradient(wGrad, start: CGPoint(x: w * 0.6, y: h * 0.66), end: CGPoint(x: w, y: h), options: [])
+                cg.drawLinearGradient(wGrad, start: CGPoint(x: mx + mw * 0.6, y: my + mh * 0.66), end: CGPoint(x: mx + mw * 1.3, y: my + mh * 1.3), options: [])
             }
-            // 麦田细密金穗质感笔触
             cg.setStrokeColor(UIColor(red: 0.93, green: 0.84, blue: 0.48, alpha: 0.35).cgColor)
             cg.setLineWidth(1.2)
-            for idx in 0..<90 {
-                let fx = w * (0.55 + CGFloat((idx * 37) % 45) / 100.0)
-                let fy = h * (0.67 + CGFloat((idx * 53) % 33) / 100.0)
+            for idx in 0..<120 {
+                let fx = mx + mw * (0.55 + CGFloat((idx * 37) % 80) / 100.0)
+                let fy = my + mh * (0.67 + CGFloat((idx * 53) % 60) / 100.0)
                 cg.move(to: CGPoint(x: fx, y: fy))
                 cg.addLine(to: CGPoint(x: fx + 4, y: fy - 3))
             }
             cg.strokePath()
             cg.restoreGState()
 
-            // 4. 深绿色树篱田埂划分线（呼应参考图中自然弯曲的深绿边界线）
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.22, y: h * 0.26), control: CGPoint(x: w * 0.44, y: h * 0.22), to: CGPoint(x: w * 0.63, y: h * 0.30))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.20, y: h * 0.44), control: CGPoint(x: w * 0.42, y: h * 0.41), to: CGPoint(x: w * 0.63, y: h * 0.48))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.39, y: h * 0.42), control: CGPoint(x: w * 0.37, y: h * 0.60), to: CGPoint(x: w * 0.34, y: h * 0.78))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.14, y: h * 0.70), control: CGPoint(x: w * 0.34, y: h * 0.75), to: CGPoint(x: w * 0.56, y: h * 0.86))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.66, y: h * 0.36), control: CGPoint(x: w * 0.82, y: h * 0.34), to: CGPoint(x: w, y: h * 0.41))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.66, y: h * 0.56), control: CGPoint(x: w * 0.80, y: h * 0.55), to: CGPoint(x: w, y: h * 0.50))
-            drawHedgeLine(in: cg, from: CGPoint(x: w * 0.74, y: h * 0.16), control: CGPoint(x: w * 0.78, y: h * 0.34), to: CGPoint(x: w * 0.82, y: h * 0.54))
+            // 5. 深绿色树篱田埂划分线（核心牧场 + 外围延展田埂）
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.22, y: my + mh * 0.26), control: CGPoint(x: mx + mw * 0.44, y: my + mh * 0.22), to: CGPoint(x: mx + mw * 0.63, y: my + mh * 0.30))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.20, y: my + mh * 0.44), control: CGPoint(x: mx + mw * 0.42, y: my + mh * 0.41), to: CGPoint(x: mx + mw * 0.63, y: my + mh * 0.48))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.39, y: my + mh * 0.42), control: CGPoint(x: mx + mw * 0.37, y: my + mh * 0.60), to: CGPoint(x: mx + mw * 0.34, y: my + mh * 0.78))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.14, y: my + mh * 0.70), control: CGPoint(x: mx + mw * 0.34, y: my + mh * 0.75), to: CGPoint(x: mx + mw * 0.56, y: my + mh * 0.86))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.66, y: my + mh * 0.36), control: CGPoint(x: mx + mw * 0.96, y: my + mh * 0.34), to: CGPoint(x: mx + mw * 1.40, y: my + mh * 0.42))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.66, y: my + mh * 0.56), control: CGPoint(x: mx + mw * 0.96, y: my + mh * 0.55), to: CGPoint(x: mx + mw * 1.40, y: my + mh * 0.50))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.74, y: my - mh * 0.20), control: CGPoint(x: mx + mw * 0.78, y: my + mh * 0.16), to: CGPoint(x: mx + mw * 0.82, y: my + mh * 0.54))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx - mw * 0.55, y: my + mh * 0.32), control: CGPoint(x: mx - mw * 0.18, y: my + mh * 0.28), to: CGPoint(x: mx + mw * 0.12, y: my + mh * 0.36))
+            drawHedgeLine(in: cg, from: CGPoint(x: mx + mw * 0.24, y: my - mh * 0.12), control: CGPoint(x: mx + mw * 0.48, y: my - mh * 0.18), to: CGPoint(x: mx + mw * 0.66, y: my - mh * 0.08))
 
-            // 5. 细腻草坪颗粒与零星小白花/小黄花（治愈系绘本氛围）
-            for idx in 0..<240 {
-                let fx = CGFloat((idx * 97 + 19) % 1000) / 1000.0 * w
-                let fy = CGFloat((idx * 173 + 41) % 1000) / 1000.0 * h
+            // 6. 覆盖整个无限草场的细腻草坪斑点与零星野花
+            for idx in 0..<720 {
+                let fx = CGFloat((idx * 197 + 31) % 2000) / 2000.0 * w
+                let fy = CGFloat((idx * 353 + 73) % 2000) / 2000.0 * h
                 if isInStream(CGPoint(x: fx, y: fy), in: size, margin: 12) { continue }
                 if abs(fx - roadCenterX(at: fy, in: size)) < roadHalfWidth(in: size) + 8 { continue }
                 if idx % 7 == 0 {
-                    // 碎野花
                     let flowerColor = (idx % 14 == 0)
                         ? UIColor(red: 1.0, green: 0.97, blue: 0.74, alpha: 0.82)
                         : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.75)
                     cg.setFillColor(flowerColor.cgColor)
-                    cg.fillEllipse(in: CGRect(x: fx, y: fy, width: 2.6, height: 2.6))
+                    cg.fillEllipse(in: CGRect(x: fx, y: fy, width: 2.8, height: 2.8))
                 } else {
-                    // 柔和草丛深浅斑点
                     let shade = (idx % 2 == 0)
                         ? UIColor(red: 0.36, green: 0.56, blue: 0.16, alpha: 0.20)
                         : UIColor(red: 0.68, green: 0.84, blue: 0.38, alpha: 0.22)
                     cg.setFillColor(shade.cgColor)
-                    cg.fillEllipse(in: CGRect(x: fx, y: fy, width: 4.5, height: 3.0))
+                    cg.fillEllipse(in: CGRect(x: fx, y: fy, width: 5.0, height: 3.4))
                 }
             }
 
-            // 6. 左侧蜿蜒天蓝色小溪（河床阴影 -> 柔和岸边 -> 澄澈蓝溪水）
+            // 7. 贯穿整个无限草场南北的蜿蜒天蓝色小溪
             let streamPath = buildStreamCenterPath(in: size)
             cg.saveGState()
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
 
-            // 深草岸影
             cg.addPath(streamPath.cgPath)
             cg.setStrokeColor(UIColor(red: 0.30, green: 0.48, blue: 0.16, alpha: 0.55).cgColor)
             cg.setLineWidth(streamHalfWidth(in: size) * 2.45)
             cg.strokePath()
 
-            // 浅泥沙岸缘
             cg.addPath(streamPath.cgPath)
             cg.setStrokeColor(UIColor(red: 0.76, green: 0.74, blue: 0.58, alpha: 0.65).cgColor)
             cg.setLineWidth(streamHalfWidth(in: size) * 2.15)
             cg.strokePath()
 
-            // 主溪水深天蓝
             cg.addPath(streamPath.cgPath)
             cg.setStrokeColor(UIColor(red: 0.20, green: 0.46, blue: 0.88, alpha: 1.0).cgColor)
             cg.setLineWidth(streamHalfWidth(in: size) * 1.92)
             cg.strokePath()
 
-            // 中心明亮水带
             cg.addPath(streamPath.cgPath)
             cg.setStrokeColor(UIColor(red: 0.36, green: 0.66, blue: 0.98, alpha: 0.92).cgColor)
             cg.setLineWidth(streamHalfWidth(in: size) * 1.18)
             cg.strokePath()
             cg.restoreGState()
 
-            // 7. 偏右奶油米黄乡间小路
+            // 8. 贯穿南北的偏右奶油米黄乡间小路
             let roadPath = buildRoadCenterPath(in: size)
             cg.saveGState()
             cg.setLineCap(.round)
@@ -2471,22 +2477,6 @@ final class SheepPastureStageView: UIView {
             cg.setLineWidth(roadHalfWidth(in: size) * 1.15)
             cg.strokePath()
             cg.restoreGState()
-
-            // 8. 顶部与底部极轻微自然柔光暗角，确保顶部天气卡片和底部倒计时在阳光草地上清晰协调
-            let topVignette = [
-                UIColor(red: 0.08, green: 0.14, blue: 0.06, alpha: 0.34).cgColor,
-                UIColor.clear.cgColor
-            ] as CFArray
-            if let vGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: topVignette, locations: [0, 1]) {
-                cg.drawLinearGradient(vGrad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: 125), options: [])
-            }
-            let bottomVignette = [
-                UIColor.clear.cgColor,
-                UIColor(red: 0.06, green: 0.10, blue: 0.04, alpha: 0.42).cgColor
-            ] as CFArray
-            if let bGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bottomVignette, locations: [0, 1]) {
-                cg.drawLinearGradient(bGrad, start: CGPoint(x: 0, y: h - 120), end: CGPoint(x: 0, y: h), options: [])
-            }
         }
     }
 
@@ -2511,7 +2501,7 @@ final class SheepPastureStageView: UIView {
 
     private func buildStreamCenterPath(in size: CGSize) -> UIBezierPath {
         let path = UIBezierPath()
-        let steps = 36
+        let steps = 72
         for i in 0...steps {
             let y = -16 + (size.height + 32) * (CGFloat(i) / CGFloat(steps))
             let x = streamCenterX(at: y, in: size)
@@ -2526,7 +2516,7 @@ final class SheepPastureStageView: UIView {
 
     private func buildRoadCenterPath(in size: CGSize) -> UIBezierPath {
         let path = UIBezierPath()
-        let steps = 28
+        let steps = 60
         for i in 0...steps {
             let y = -16 + (size.height + 32) * (CGFloat(i) / CGFloat(steps))
             let x = roadCenterX(at: y, in: size)
@@ -2586,7 +2576,7 @@ final class SheepPastureStageView: UIView {
             actors.append(.dog(dog, proj.point, proj.scale))
         }
         for tree in trees {
-            let worldCenter = CGPoint(x: size.width * tree.normalizedPos.x, y: size.height * tree.normalizedPos.y)
+            let worldCenter = treeWorldCenter(for: tree, in: size)
             let proj = projectToScreen(worldCenter)
             actors.append(.tree(tree, proj.point, proj.scale))
         }
@@ -3039,10 +3029,11 @@ final class SheepPastureStageView: UIView {
             ? UIColor(red: 0.72, green: 0.76, blue: 0.83, alpha: 0.92)
             : (isNight ? UIColor(red: 0.42, green: 0.48, blue: 0.65, alpha: 0.68) : UIColor(red: 1.0, green: 0.99, blue: 0.98, alpha: 0.92))
 
+        let meadow = coreMeadowRect(in: size)
         let visibleCount = (weatherKind == .clearDay || weatherKind == .clearNight || weatherKind == .unknown) ? min(2, clouds.count) : clouds.count
         for idx in 0..<visibleCount {
             let cloud = clouds[idx]
-            let proj = projectToScreen(CGPoint(x: cloud.x, y: size.height * cloud.yRatio))
+            let proj = projectToScreen(CGPoint(x: meadow.minX + cloud.x, y: meadow.minY + meadow.height * cloud.yRatio))
             let s = cloud.scale * proj.scale
             let skyLift = sin(pitchRadians) * 55 * proj.scale
 
