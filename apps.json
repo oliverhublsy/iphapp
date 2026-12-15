@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.27",
+          "buildVersion": "27",
+          "date": "2026-12-15T03:27:03Z",
+          "localizedDescription": "Fix 2.5D pasture z-clipping split, make meadow infinite with no sky, and match left-right drag direction",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-27/HelloiPhone.ipa",
+          "size": 896105,
+          "sha256": "28b25c6047634e10fd897b77068532155359db7bb99b4d0ca5e7f646f9dbb28c",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.26",
           "buildVersion": "26",
           "date": "2026-12-15T03:04:26Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-18/HelloiPhone.ipa",
           "size": 592540,
           "sha256": "774c03f47cd0a91bd4824919871132d7d138a2a2d9019a7c9f12c590b256191c",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.17",
-          "buildVersion": "17",
-          "date": "2026-12-14T13:00:24Z",
-          "localizedDescription": "Add project implementation and sync log (PROJECT_SYNC.md)",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-17/HelloiPhone.ipa",
-          "size": 552214,
-          "sha256": "0003938f4e66792393b67d2dc3b2bfef0c26e27c43b97add7c8b76f974ccc802",
           "minOSVersion": "17.0"
         }
       ],
