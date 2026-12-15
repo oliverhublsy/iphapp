@@ -168,12 +168,34 @@ private struct PastureParticle {
     var color: UIColor
 }
 
-// MARK: - 60Hz CADisplayLink 驱动的俯视微缩黏土风牧场舞台
+/// 前景透明画布（叠加在 3D 透视地形层之上，负责绘制所有立体直立的小羊、小黑球、树木、粒子与天气层）
+private final class PastureForegroundCanvasView: UIView {
+    var drawHandler: ((CGContext, CGRect) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let cg = UIGraphicsGetCurrentContext() else { return }
+        drawHandler?(cg, rect)
+    }
+}
+
+// MARK: - 60Hz CADisplayLink 驱动的 2.5D 可调俯角微缩黏土风牧场舞台
 final class SheepPastureStageView: UIView {
     var weatherKind: WeatherKind = .clearDay {
         didSet {
             if oldValue != weatherKind {
                 configureWeatherState()
+                updateSkyColors()
             }
         }
     }
@@ -183,15 +205,23 @@ final class SheepPastureStageView: UIView {
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsedTime: CGFloat = 0
 
-    // 静态手绘地形离屏缓存（大世界尺寸，支持双指平移视角）
+    // 三层 2.5D 舞台：天空地平线层 -> GPU 3D 透视地形层 -> 立体直立前景绘制层
+    private let skyLayer = CAGradientLayer()
+    private let terrainLayer = CALayer()
+    private let foregroundCanvas = PastureForegroundCanvasView()
+
+    // 静态手绘地形离屏缓存
     private var terrainCache: UIImage?
     private var cachedBoundsSize: CGSize = .zero
     private var worldSize: CGSize = .zero
 
-    // 双指摄像头视角平移状态
-    private var cameraOffset: CGPoint = .zero
-    private var cameraVelocity: CGPoint = .zero
-    private var isPanningCamera = false
+    // 双指视角俯仰角 & 偏航角状态（不再是平面平移，而是真 2.5D 俯视角度变换！）
+    private var cameraPitchDeg: CGFloat = 18.0       // 0° = 垂直正俯视, 54° = 斜视立体牧场视角
+    private var cameraYawDeg: CGFloat = 0.0          // -42° ~ +42° 左右旋转观察角度
+    private var pitchVelocity: CGFloat = 0
+    private var yawVelocity: CGFloat = 0
+    private var angleHudAlpha: CGFloat = 0
+    private var isTiltingCamera = false
     private var lastPanMidpoint: CGPoint = .zero
     private var lastPanTimestamp: CFTimeInterval = 0
     private var activeTouches: Set<UITouch> = []
@@ -238,9 +268,26 @@ final class SheepPastureStageView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor(red: 0.45, green: 0.67, blue: 0.24, alpha: 1)
+        clipsToBounds = true
         isMultipleTouchEnabled = true
+
+        skyLayer.zPosition = 0
+        layer.addSublayer(skyLayer)
+
+        terrainLayer.zPosition = 1
+        terrainLayer.contentsGravity = .resize
+        layer.addSublayer(terrainLayer)
+
+        foregroundCanvas.layer.zPosition = 2
+        foregroundCanvas.drawHandler = { [weak self] cg, rect in
+            self?.drawForegroundScene(in: cg, rect: rect)
+        }
+        addSubview(foregroundCanvas)
+
         setupTreesAndClouds()
         configureWeatherState()
+        updateSkyColors()
+
         backupObserver = NotificationCenter.default.addObserver(
             forName: .xiaooDidRestoreBackup,
             object: nil,
@@ -289,18 +336,29 @@ final class SheepPastureStageView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 10, bounds.height > 10 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        skyLayer.frame = bounds
+        foregroundCanvas.frame = bounds
+        CATransaction.commit()
+
         if bounds.size != cachedBoundsSize {
             let previousWorld = worldSize
             cachedBoundsSize = bounds.size
-            // 牧场世界尺寸大于屏幕，支持双指顺滑平移探索四周草地与森林
-            worldSize = CGSize(width: bounds.width * 1.75, height: bounds.height * 1.65)
+            // 地形略大于屏幕，确保大俯角倾斜或偏航旋转时边缘自然衔接不穿帮
+            worldSize = CGSize(width: bounds.width * 1.48, height: bounds.height * 1.48)
             terrainCache = renderStaticTerrain(size: worldSize)
 
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            terrainLayer.contents = terrainCache?.cgImage
+            terrainLayer.contentsScale = UIScreen.main.scale
+            terrainLayer.bounds = CGRect(origin: .zero, size: worldSize)
+            terrainLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+            applyTerrainPerspectiveTransform()
+
             if sheepList.isEmpty {
-                cameraOffset = CGPoint(
-                    x: (worldSize.width - bounds.width) * 0.5,
-                    y: (worldSize.height - bounds.height) * 0.5
-                )
                 spawnInitialSheep(in: worldSize)
                 spawnInitialBlackBall(in: worldSize)
                 loadOrSpawnPastureProps(in: worldSize)
@@ -314,22 +372,118 @@ final class SheepPastureStageView: UIView {
                 if let dog = blackBallDog {
                     dog.pos = CGPoint(x: dog.pos.x * sx, y: dog.pos.y * sy)
                 }
-                cameraOffset = clampedCameraOffset(CGPoint(x: cameraOffset.x * sx, y: cameraOffset.y * sy))
             }
         }
     }
 
-    private func screenToWorld(_ pt: CGPoint) -> CGPoint {
-        CGPoint(x: pt.x + cameraOffset.x, y: pt.y + cameraOffset.y)
+    private var perspectiveDistance: CGFloat {
+        max(bounds.height * 1.35, 860)
     }
 
-    private func clampedCameraOffset(_ raw: CGPoint) -> CGPoint {
-        let maxX = max(0, worldSize.width - bounds.width)
-        let maxY = max(0, worldSize.height - bounds.height)
-        return CGPoint(
-            x: min(max(raw.x, 0), maxX),
-            y: min(max(raw.y, 0), maxY)
-        )
+    private var pitchRadians: CGFloat {
+        cameraPitchDeg * CGFloat.pi / 180.0
+    }
+
+    private var yawRadians: CGFloat {
+        cameraYawDeg * CGFloat.pi / 180.0
+    }
+
+    private func updateSkyColors() {
+        let colors: [CGColor]
+        switch weatherKind {
+        case .clearNight:
+            colors = [
+                UIColor(red: 0.04, green: 0.08, blue: 0.22, alpha: 1).cgColor,
+                UIColor(red: 0.12, green: 0.19, blue: 0.36, alpha: 1).cgColor,
+                UIColor(red: 0.16, green: 0.25, blue: 0.34, alpha: 1).cgColor
+            ]
+        case .rain, .thunderstorm:
+            colors = [
+                UIColor(red: 0.22, green: 0.28, blue: 0.36, alpha: 1).cgColor,
+                UIColor(red: 0.38, green: 0.45, blue: 0.52, alpha: 1).cgColor,
+                UIColor(red: 0.44, green: 0.54, blue: 0.48, alpha: 1).cgColor
+            ]
+        case .cloudy, .fog:
+            colors = [
+                UIColor(red: 0.56, green: 0.66, blue: 0.76, alpha: 1).cgColor,
+                UIColor(red: 0.76, green: 0.83, blue: 0.88, alpha: 1).cgColor,
+                UIColor(red: 0.66, green: 0.78, blue: 0.64, alpha: 1).cgColor
+            ]
+        case .snow:
+            colors = [
+                UIColor(red: 0.62, green: 0.76, blue: 0.88, alpha: 1).cgColor,
+                UIColor(red: 0.84, green: 0.90, blue: 0.96, alpha: 1).cgColor,
+                UIColor(red: 0.78, green: 0.86, blue: 0.82, alpha: 1).cgColor
+            ]
+        default:
+            colors = [
+                UIColor(red: 0.35, green: 0.69, blue: 0.96, alpha: 1).cgColor,
+                UIColor(red: 0.69, green: 0.87, blue: 0.98, alpha: 1).cgColor,
+                UIColor(red: 0.64, green: 0.84, blue: 0.62, alpha: 1).cgColor
+            ]
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        skyLayer.colors = colors
+        skyLayer.locations = [0.0, 0.42, 1.0]
+        CATransaction.commit()
+    }
+
+    private func applyTerrainPerspectiveTransform() {
+        let d = perspectiveDistance
+        var t = CATransform3DIdentity
+        t.m34 = -1.0 / d
+        // 屏幕震动叠加
+        let shakeX = screenShakeAmount > 0.1 ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
+        let shakeY = screenShakeAmount > 0.1 ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
+        t = CATransform3DTranslate(t, shakeX, shakeY, 0)
+        t = CATransform3DRotate(t, pitchRadians, 1, 0, 0)
+        t = CATransform3DRotate(t, yawRadians, 0, 0, 1)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        terrainLayer.transform = t
+        CATransaction.commit()
+    }
+
+    /// 将牧场世界坐标投影为 2.5D 透视屏幕坐标与景深缩放比例（与 terrainLayer.transform 严格一一对应）
+    private func projectToScreen(_ worldPt: CGPoint) -> (point: CGPoint, scale: CGFloat) {
+        let size = activeWorldSize()
+        let dx = worldPt.x - size.width * 0.5
+        let dy = worldPt.y - size.height * 0.5
+        let cy = cos(yawRadians)
+        let sy = sin(yawRadians)
+        let rx = dx * cy - dy * sy
+        let ry = dx * sy + dy * cy
+
+        let cp = cos(pitchRadians)
+        let sp = sin(pitchRadians)
+        let d = perspectiveDistance
+        let z = ry * sp
+        let persp = d / max(200.0, d - z)
+        let screenX = bounds.midX + rx * persp
+        let screenY = bounds.midY + ry * cp * persp
+        return (CGPoint(x: screenX, y: screenY), persp)
+    }
+
+    /// 精确逆投影：将任意俯仰/偏航角下的屏幕触摸点还原为地面世界坐标
+    private func screenToWorld(_ screenPt: CGPoint) -> CGPoint {
+        let size = activeWorldSize()
+        let ux = screenPt.x - bounds.midX
+        let uy = screenPt.y - bounds.midY
+        let cp = cos(pitchRadians)
+        let sp = sin(pitchRadians)
+        let d = perspectiveDistance
+
+        let ry = (uy * d) / max(100.0, cp * d + uy * sp)
+        let persp = d / max(200.0, d - ry * sp)
+        let rx = ux / persp
+
+        let cy = cos(yawRadians)
+        let sy = sin(yawRadians)
+        let dx = rx * cy + ry * sy
+        let dy = -rx * sy + ry * cy
+        return CGPoint(x: size.width * 0.5 + dx, y: size.height * 0.5 + dy)
     }
 
     private func activeWorldSize() -> CGSize {
@@ -588,22 +742,29 @@ final class SheepPastureStageView: UIView {
             screenShakeAmount = 0
         }
 
-        setNeedsDisplay()
+        applyTerrainPerspectiveTransform()
+        foregroundCanvas.setNeedsDisplay()
     }
 
     private func updateCameraInertia(dt: CGFloat) {
-        guard !isPanningCamera else { return }
-        if hypot(cameraVelocity.x, cameraVelocity.y) > 4.0 {
-            let next = CGPoint(
-                x: cameraOffset.x + cameraVelocity.x * dt,
-                y: cameraOffset.y + cameraVelocity.y * dt
-            )
-            cameraOffset = clampedCameraOffset(next)
-            let decay = pow(0.025, dt)
-            cameraVelocity.x *= decay
-            cameraVelocity.y *= decay
+        if isTiltingCamera {
+            angleHudAlpha = min(1.0, angleHudAlpha + dt * 6.0)
+            return
+        }
+
+        if abs(pitchVelocity) > 0.5 || abs(yawVelocity) > 0.5 {
+            cameraPitchDeg = min(54.0, max(0.0, cameraPitchDeg + pitchVelocity * dt))
+            cameraYawDeg = min(42.0, max(-42.0, cameraYawDeg + yawVelocity * dt))
+            let decay = pow(0.03, dt)
+            pitchVelocity *= decay
+            yawVelocity *= decay
+            angleHudAlpha = min(1.0, angleHudAlpha + dt * 4.0)
         } else {
-            cameraVelocity = .zero
+            pitchVelocity = 0
+            yawVelocity = 0
+            if angleHudAlpha > 0 {
+                angleHudAlpha = max(0, angleHudAlpha - dt * 1.1)
+            }
         }
     }
 
@@ -1511,15 +1672,16 @@ final class SheepPastureStageView: UIView {
         return best
     }
 
-    // MARK: - 触摸交互（单指互动 + 双指拖动视角 + 长按空地种树 + 点树5下删树 + 点小黑球听歌）
+    // MARK: - 触摸交互（单指互动 + 双指拖动改变俯视角度 + 长按空地种树 + 点树5下删树 + 点小黑球听歌）
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         activeTouches.formUnion(touches)
 
-        // 双指及以上：切换为平滑移动牧场视角模式
+        // 双指及以上：进入 2.5D 视角俯仰/偏航角调节模式（上下拖改俯角，左右拖旋转视角）
         if activeTouches.count >= 2 {
             cancelSingleTouchInteraction()
-            isPanningCamera = true
-            cameraVelocity = .zero
+            isTiltingCamera = true
+            pitchVelocity = 0
+            yawVelocity = 0
             lastPanMidpoint = midpointOfActiveTouches()
             lastPanTimestamp = CACurrentMediaTime()
             return
@@ -1562,15 +1724,23 @@ final class SheepPastureStageView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if isPanningCamera {
+        if isTiltingCamera {
             let now = CACurrentMediaTime()
             let mid = midpointOfActiveTouches()
             let dx = mid.x - lastPanMidpoint.x
             let dy = mid.y - lastPanMidpoint.y
             let dt = max(0.004, now - lastPanTimestamp)
 
-            cameraOffset = clampedCameraOffset(CGPoint(x: cameraOffset.x - dx, y: cameraOffset.y - dy))
-            cameraVelocity = CGPoint(x: -dx / CGFloat(dt), y: -dy / CGFloat(dt))
+            // 双指上推 -> 增大俯角（从垂直俯视 0° 变为立体斜视 54°）；下滑 -> 回到垂直俯视
+            let deltaPitch = -dy * 0.24
+            // 双指左右拖 -> 左右偏航旋转观察角度（-42° ~ +42°）
+            let deltaYaw = dx * 0.18
+
+            cameraPitchDeg = min(54.0, max(0.0, cameraPitchDeg + deltaPitch))
+            cameraYawDeg = min(42.0, max(-42.0, cameraYawDeg + deltaYaw))
+            pitchVelocity = deltaPitch / CGFloat(dt) * 0.35
+            yawVelocity = deltaYaw / CGFloat(dt) * 0.35
+
             lastPanMidpoint = mid
             lastPanTimestamp = now
             return
@@ -1644,9 +1814,9 @@ final class SheepPastureStageView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         activeTouches.subtract(touches)
 
-        if isPanningCamera {
+        if isTiltingCamera {
             if activeTouches.count < 2 {
-                isPanningCamera = false
+                isTiltingCamera = false
             }
             if activeTouches.isEmpty {
                 resetTouchState()
@@ -1674,7 +1844,7 @@ final class SheepPastureStageView: UIView {
         if let grabbed = grabbedSheep {
             releaseGrabbedSheep(grabbed, at: grabbed.pos)
         }
-        isPanningCamera = false
+        isTiltingCamera = false
         resetTouchState()
     }
 
@@ -2369,11 +2539,8 @@ final class SheepPastureStageView: UIView {
         return path
     }
 
-    // MARK: - 实时动态层绘制（60Hz）
-    override func draw(_ rect: CGRect) {
-        guard let cg = UIGraphicsGetCurrentContext() else { return }
-        let size = activeWorldSize()
-
+    // MARK: - 实时动态层绘制（60Hz，叠加在 3D 透视地形之上，按景深排序绘制直立立体物体）
+    private func drawForegroundScene(in cg: CGContext, rect: CGRect) {
         cg.saveGState()
         // 愤怒冲撞时的微小屏幕震动
         if screenShakeAmount > 0.1 {
@@ -2382,54 +2549,74 @@ final class SheepPastureStageView: UIView {
             cg.translateBy(x: sx, y: sy)
         }
 
-        // === 世界坐标系渲染（应用双指平移视角偏移）===
-        cg.saveGState()
-        cg.translateBy(x: -cameraOffset.x, y: -cameraOffset.y)
-
-        // 1. 静态微缩牧场大世界底图
-        if let terrainCache {
-            terrainCache.draw(in: CGRect(origin: .zero, size: size))
-        }
-
-        // 2. 流动的小溪动态水波高光
+        // 1. 流动的小溪动态水波高光（投影到 3D 地面）
         drawFlowingStreamHighlights(in: cg)
 
-        // 3. 玩家种出的可食用嫩草丛
+        // 2. 玩家种出的可食用嫩草丛（2.5D 透视直立）
         drawGrassTufts(in: cg)
 
-        // 4. 地面层粒子（水波涟漪、冲击波、脚下尘土）
+        // 3. 地面层粒子（水波涟漪、冲击波、脚下尘土）
         drawParticles(in: cg, foreground: false)
 
-        // 5. 按 Y 坐标从远到近绘制 9 只自主小羊 & 小黑球牧羊犬
-        let sortedSheep = sheepList.sorted { $0.pos.y < $1.pos.y }
-        var didDrawBlackBall = false
-        for sheep in sortedSheep {
-            if let dog = blackBallDog, !didDrawBlackBall && dog.pos.y < sheep.pos.y {
-                BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, in: cg)
-                didDrawBlackBall = true
+        // 4. 统一按 2.5D 投影后的屏幕 Y（远到近景深）排序绘制小羊、小黑球与树木！
+        enum DepthActor {
+            case sheep(SheepAgent, CGPoint, CGFloat)
+            case dog(BlackBallDogAgent, CGPoint, CGFloat)
+            case tree(PastureTree, CGPoint, CGFloat)
+
+            var sortY: CGFloat {
+                switch self {
+                case .sheep(_, let p, _): return p.y
+                case .dog(_, let p, _): return p.y
+                case .tree(_, let p, _): return p.y + 4
+                }
             }
-            drawSheep(sheep, in: cg)
-        }
-        if let dog = blackBallDog, !didDrawBlackBall {
-            BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, in: cg)
         }
 
-        // 6. 牧场立体黏土风绿树 & 粉红樱花树（支持雪天覆雪与 5 击删树计数气泡）
-        drawTrees(in: cg)
+        let size = activeWorldSize()
+        var actors: [DepthActor] = []
+        actors.reserveCapacity(sheepList.count + trees.count + 1)
 
-        // 7. 长按空地种树进度环
+        for sheep in sheepList {
+            let proj = projectToScreen(sheep.pos)
+            actors.append(.sheep(sheep, proj.point, proj.scale))
+        }
+        if let dog = blackBallDog {
+            let proj = projectToScreen(dog.pos)
+            actors.append(.dog(dog, proj.point, proj.scale))
+        }
+        for tree in trees {
+            let worldCenter = CGPoint(x: size.width * tree.normalizedPos.x, y: size.height * tree.normalizedPos.y)
+            let proj = projectToScreen(worldCenter)
+            actors.append(.tree(tree, proj.point, proj.scale))
+        }
+
+        actors.sort { $0.sortY < $1.sortY }
+        for actor in actors {
+            switch actor {
+            case .sheep(let sheep, let pt, let scale):
+                drawSheep(sheep, at: pt, perspectiveScale: scale, in: cg)
+            case .dog(let dog, _, _):
+                BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, project: { self.projectToScreen($0) }, in: cg)
+            case .tree(let tree, let pt, let scale):
+                drawSingleTree(tree, at: pt, perspectiveScale: scale, in: cg)
+            }
+        }
+
+        // 5. 长按空地种树进度环
         drawLongPressPlantIndicator(in: cg)
 
-        // 8. 天空慢悠悠飘过的蓬松白云与地面投影
+        // 6. 天空慢悠悠飘过的蓬松白云与地面投影
         drawClouds(in: cg)
 
-        // 9. 前景情绪与特效粒子（Zzz、爱心、怒气、喷气、泡泡、水花、火花、星星、樱花瓣）
+        // 7. 前景情绪与特效粒子（Zzz、爱心、怒气、喷气、泡泡、水花、火花、星星、樱花瓣）
         drawParticles(in: cg, foreground: true)
 
-        cg.restoreGState()
-
-        // === 屏幕坐标系渲染（实时天气氛围层：夜色/星光/雾气/雨丝/雷电/飞雪）===
+        // 8. 实时天气氛围层（夜色/星光/雾气/雨丝/雷电/飞雪）
         drawWeatherAtmosphere(in: cg)
+
+        // 9. 双指调节俯角时的轻量化角度提示胶囊（松手后自动淡出）
+        drawAngleHUD(in: cg)
 
         cg.restoreGState()
     }
@@ -2445,22 +2632,22 @@ final class SheepPastureStageView: UIView {
         for i in -1..<Int(h / 56.0) + 2 {
             let yStart = CGFloat(i) * 56.0 + phase
             let yEnd = yStart + 24.0
-            let x1 = streamCenterX(at: yStart, in: size) - 3
-            let x2 = streamCenterX(at: yEnd, in: size) - 3
+            let p1 = projectToScreen(CGPoint(x: streamCenterX(at: yStart, in: size) - 3, y: yStart))
+            let p2 = projectToScreen(CGPoint(x: streamCenterX(at: yEnd, in: size) - 3, y: yEnd))
             cg.setStrokeColor(UIColor.white.withAlphaComponent(0.38).cgColor)
-            cg.setLineWidth(2.0)
-            cg.move(to: CGPoint(x: x1, y: yStart))
-            cg.addLine(to: CGPoint(x: x2, y: yEnd))
+            cg.setLineWidth(2.0 * p1.scale)
+            cg.move(to: p1.point)
+            cg.addLine(to: p2.point)
             cg.strokePath()
 
             let y2Start = yStart + 26.0
             let y2End = y2Start + 15.0
-            let bx1 = streamCenterX(at: y2Start, in: size) + 5
-            let bx2 = streamCenterX(at: y2End, in: size) + 5
+            let b1 = projectToScreen(CGPoint(x: streamCenterX(at: y2Start, in: size) + 5, y: y2Start))
+            let b2 = projectToScreen(CGPoint(x: streamCenterX(at: y2End, in: size) + 5, y: y2End))
             cg.setStrokeColor(UIColor.white.withAlphaComponent(0.26).cgColor)
-            cg.setLineWidth(1.5)
-            cg.move(to: CGPoint(x: bx1, y: y2Start))
-            cg.addLine(to: CGPoint(x: bx2, y: y2End))
+            cg.setLineWidth(1.5 * b1.scale)
+            cg.move(to: b1.point)
+            cg.addLine(to: b2.point)
             cg.strokePath()
         }
         cg.restoreGState()
@@ -2468,10 +2655,11 @@ final class SheepPastureStageView: UIView {
 
     private func drawGrassTufts(in cg: CGContext) {
         for tuft in grassTufts {
-            let scale = tuft.growProgress * (0.45 + 0.55 * tuft.amount)
+            let proj = projectToScreen(tuft.pos)
+            let scale = tuft.growProgress * (0.45 + 0.55 * tuft.amount) * proj.scale
             let sway = sin(elapsedTime * 2.8 + tuft.seed) * 2.2
             cg.saveGState()
-            cg.translateBy(x: tuft.pos.x, y: tuft.pos.y)
+            cg.translateBy(x: proj.point.x, y: proj.point.y)
             cg.scaleBy(x: scale, y: scale)
 
             // 底部草影
@@ -2496,10 +2684,11 @@ final class SheepPastureStageView: UIView {
         }
     }
 
-    /// 精绘微缩黏土风白绵羊（多团蓬松羊毛 + 黑脸动态表情 + 小短腿 + 泥点/脸红）
-    private func drawSheep(_ sheep: SheepAgent, in cg: CGContext) {
-        let s = sheep.baseScale
-        let facingLeft = cos(sheep.facingAngle) < 0
+    /// 精绘微缩黏土风白绵羊（多团蓬松羊毛 + 黑脸动态表情 + 小短腿 + 泥点/脸红，随 2.5D 俯角直立缩放）
+    private func drawSheep(_ sheep: SheepAgent, at screenPos: CGPoint, perspectiveScale: CGFloat, in cg: CGContext) {
+        let s = sheep.baseScale * perspectiveScale
+        let visualAngle = sheep.facingAngle + yawRadians
+        let facingLeft = cos(visualAngle) < 0
         let dirSign: CGFloat = facingLeft ? -1.0 : 1.0
         let isSleeping = (sheep.state == .sleeping)
         let isBathing = (sheep.state == .bathing)
@@ -2509,10 +2698,10 @@ final class SheepPastureStageView: UIView {
         cg.saveGState()
         cg.setFillColor(UIColor.black.withAlphaComponent(0.22 * heightFactor).cgColor)
         let shadowW = 34.0 * s * heightFactor
-        let shadowH = 15.0 * s * heightFactor
+        let shadowH = 15.0 * s * heightFactor * max(0.55, cos(pitchRadians))
         cg.fillEllipse(in: CGRect(
-            x: sheep.pos.x - shadowW / 2,
-            y: sheep.pos.y + 6 * s - shadowH / 2,
+            x: screenPos.x - shadowW / 2,
+            y: screenPos.y + 6 * s - shadowH / 2,
             width: shadowW,
             height: shadowH
         ))
@@ -2520,8 +2709,8 @@ final class SheepPastureStageView: UIView {
 
         cg.saveGState()
         let breathScale = isSleeping ? (1.0 + sin(sheep.breathPhase) * 0.045) : (1.0 + sin(sheep.breathPhase) * 0.015)
-        let verticalOffset = sheep.jumpHeight + (isBathing ? -3.0 : 0.0)
-        cg.translateBy(x: sheep.pos.x, y: sheep.pos.y - verticalOffset)
+        let verticalOffset = (sheep.jumpHeight + (isBathing ? -3.0 : 0.0)) * perspectiveScale
+        cg.translateBy(x: screenPos.x, y: screenPos.y - verticalOffset)
         cg.scaleBy(x: s * sheep.squashX * breathScale, y: s * sheep.squashY / breathScale)
 
         // 2. 四只小黑短腿（洗澡泡水里时只露出上半身，睡觉时收在肚子下面）
@@ -2731,81 +2920,83 @@ final class SheepPastureStageView: UIView {
         }
     }
 
-    /// 绘制定点立体黏土风绿树 & 粉红樱花树（支持生长弹跳、下雪覆顶、5连击删树进度提示）
-    private func drawTrees(in cg: CGContext) {
-        let size = activeWorldSize()
+    /// 绘制单棵立体黏土风绿树 / 粉红樱花树（随俯角增高展现更立体的树干与冠层）
+    private func drawSingleTree(_ tree: PastureTree, at center: CGPoint, perspectiveScale: CGFloat, in cg: CGContext) {
         let isSnowing = (weatherKind == .snow)
+        let r = tree.radius * max(0.08, tree.growProgress) * perspectiveScale
+        let tiltLift = sin(pitchRadians)
 
-        for tree in trees {
-            let center = CGPoint(x: size.width * tree.normalizedPos.x, y: size.height * tree.normalizedPos.y)
-            let r = tree.radius * max(0.08, tree.growProgress)
+        // 地面暖暗投影
+        cg.setFillColor(UIColor(red: 0.14, green: 0.26, blue: 0.08, alpha: 0.30).cgColor)
+        cg.fillEllipse(in: CGRect(
+            x: center.x - r * 0.9,
+            y: center.y + r * 0.20,
+            width: r * 2.0,
+            height: r * 1.15 * max(0.48, cos(pitchRadians))
+        ))
 
-            // 地面暖暗投影
-            cg.setFillColor(UIColor(red: 0.14, green: 0.26, blue: 0.08, alpha: 0.30).cgColor)
-            cg.fillEllipse(in: CGRect(x: center.x - r * 0.9, y: center.y + r * 0.25, width: r * 2.0, height: r * 1.15))
+        cg.saveGState()
+        cg.translateBy(x: center.x, y: center.y + r * 0.3)
+        cg.rotate(by: tree.swayAngle * 0.15)
+        cg.translateBy(x: 0, y: -r * (0.30 + 0.36 * tiltLift))
 
-            cg.saveGState()
-            cg.translateBy(x: center.x, y: center.y + r * 0.3)
-            cg.rotate(by: tree.swayAngle * 0.15)
-            cg.translateBy(x: 0, y: -r * 0.3)
+        // 小树干（倾斜视角下自然露出更长的立体树干）
+        let trunkH = r * (0.52 + 0.56 * tiltLift)
+        cg.setFillColor(UIColor(red: 0.44, green: 0.30, blue: 0.19, alpha: 1).cgColor)
+        cg.fill(CGRect(x: -r * 0.18, y: r * 0.08, width: r * 0.36, height: trunkH))
 
-            // 小树干
-            cg.setFillColor(UIColor(red: 0.44, green: 0.30, blue: 0.19, alpha: 1).cgColor)
-            cg.fill(CGRect(x: -r * 0.18, y: r * 0.1, width: r * 0.36, height: r * 0.52))
+        let darkColor = tree.isSakura
+            ? UIColor(red: 0.72, green: 0.36, blue: 0.54, alpha: 1)
+            : UIColor(red: 0.25, green: 0.50, blue: 0.14, alpha: 1)
+        let midColor = tree.isSakura
+            ? UIColor(red: 0.87, green: 0.51, blue: 0.68, alpha: 1)
+            : UIColor(red: 0.38, green: 0.67, blue: 0.21, alpha: 1)
+        let lightColor = tree.isSakura
+            ? UIColor(red: 0.96, green: 0.68, blue: 0.80, alpha: 1)
+            : UIColor(red: 0.53, green: 0.80, blue: 0.30, alpha: 1)
 
-            let darkColor = tree.isSakura
-                ? UIColor(red: 0.72, green: 0.36, blue: 0.54, alpha: 1)
-                : UIColor(red: 0.25, green: 0.50, blue: 0.14, alpha: 1)
-            let midColor = tree.isSakura
-                ? UIColor(red: 0.87, green: 0.51, blue: 0.68, alpha: 1)
-                : UIColor(red: 0.38, green: 0.67, blue: 0.21, alpha: 1)
-            let lightColor = tree.isSakura
-                ? UIColor(red: 0.96, green: 0.68, blue: 0.80, alpha: 1)
-                : UIColor(red: 0.53, green: 0.80, blue: 0.30, alpha: 1)
+        // 多团蓬松黏土球形树冠
+        let clusters: [(dx: CGFloat, dy: CGFloat, cr: CGFloat, color: UIColor)] = [
+            (-r * 0.42, r * 0.06, r * 0.58, darkColor),
+            (r * 0.42, r * 0.08, r * 0.56, darkColor),
+            (0, r * 0.14, r * 0.62, darkColor),
+            (-r * 0.34, -r * 0.16, r * 0.56, midColor),
+            (r * 0.32, -r * 0.12, r * 0.54, midColor),
+            (0, -r * 0.32, r * 0.60, midColor),
+            (-r * 0.16, -r * 0.40, r * 0.40, lightColor),
+            (r * 0.18, -r * 0.24, r * 0.32, lightColor)
+        ]
+        for c in clusters {
+            cg.setFillColor(c.color.cgColor)
+            cg.fillEllipse(in: CGRect(x: c.dx - c.cr, y: c.dy - c.cr, width: c.cr * 2, height: c.cr * 2))
+        }
 
-            // 多团蓬松黏土球形树冠
-            let clusters: [(dx: CGFloat, dy: CGFloat, cr: CGFloat, color: UIColor)] = [
-                (-r * 0.42, r * 0.06, r * 0.58, darkColor),
-                (r * 0.42, r * 0.08, r * 0.56, darkColor),
-                (0, r * 0.14, r * 0.62, darkColor),
-                (-r * 0.34, -r * 0.16, r * 0.56, midColor),
-                (r * 0.32, -r * 0.12, r * 0.54, midColor),
-                (0, -r * 0.32, r * 0.60, midColor),
-                (-r * 0.16, -r * 0.40, r * 0.40, lightColor),
-                (r * 0.18, -r * 0.24, r * 0.32, lightColor)
+        // 下雪天在树冠顶部叠加一层柔和白雪
+        if isSnowing {
+            cg.setFillColor(UIColor.white.withAlphaComponent(0.76).cgColor)
+            cg.fillEllipse(in: CGRect(x: -r * 0.46, y: -r * 0.68, width: r * 0.86, height: r * 0.46))
+            cg.fillEllipse(in: CGRect(x: -r * 0.04, y: -r * 0.54, width: r * 0.56, height: r * 0.34))
+        }
+
+        cg.restoreGState()
+
+        // 点击 1~4 下时在树顶显示小巧删除进度胶囊（点满 5 下删除）
+        if tree.tapCount > 0 && tree.tapCount < 5 {
+            let badgeText = "\(tree.tapCount)/5" as NSString
+            let badgeRect = CGRect(x: center.x - 16, y: center.y - r * (1.1 + 0.4 * tiltLift) - 20, width: 32, height: 16)
+            let pill = UIBezierPath(roundedRect: badgeRect, cornerRadius: 8)
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.55).cgColor)
+            cg.addPath(pill.cgPath)
+            cg.fillPath()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold),
+                .foregroundColor: UIColor.white
             ]
-            for c in clusters {
-                cg.setFillColor(c.color.cgColor)
-                cg.fillEllipse(in: CGRect(x: c.dx - c.cr, y: c.dy - c.cr, width: c.cr * 2, height: c.cr * 2))
-            }
-
-            // 下雪天在树冠顶部叠加一层柔和白雪
-            if isSnowing {
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.76).cgColor)
-                cg.fillEllipse(in: CGRect(x: -r * 0.46, y: -r * 0.68, width: r * 0.86, height: r * 0.46))
-                cg.fillEllipse(in: CGRect(x: -r * 0.04, y: -r * 0.54, width: r * 0.56, height: r * 0.34))
-            }
-
-            cg.restoreGState()
-
-            // 点击 1~4 下时在树顶显示小巧删除进度胶囊（点满 5 下删除）
-            if tree.tapCount > 0 && tree.tapCount < 5 {
-                let badgeText = "\(tree.tapCount)/5" as NSString
-                let badgeRect = CGRect(x: center.x - 16, y: center.y - r - 22, width: 32, height: 16)
-                let pill = UIBezierPath(roundedRect: badgeRect, cornerRadius: 8)
-                cg.setFillColor(UIColor.black.withAlphaComponent(0.55).cgColor)
-                cg.addPath(pill.cgPath)
-                cg.fillPath()
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold),
-                    .foregroundColor: UIColor.white
-                ]
-                let textSize = badgeText.size(withAttributes: attrs)
-                badgeText.draw(
-                    at: CGPoint(x: badgeRect.midX - textSize.width * 0.5, y: badgeRect.midY - textSize.height * 0.5),
-                    withAttributes: attrs
-                )
-            }
+            let textSize = badgeText.size(withAttributes: attrs)
+            badgeText.draw(
+                at: CGPoint(x: badgeRect.midX - textSize.width * 0.5, y: badgeRect.midY - textSize.height * 0.5),
+                withAttributes: attrs
+            )
         }
     }
 
@@ -2814,14 +3005,15 @@ final class SheepPastureStageView: UIView {
         let held = CACurrentMediaTime() - longPressStartTime
         guard held > 0.08 else { return }
         let progress = CGFloat(min(1.0, (held - 0.08) / max(0.05, treePlantHoldDuration - 0.08)))
+        let screenPt = projectToScreen(worldPt).point
         let radius: CGFloat = 20.0
         cg.saveGState()
         cg.setStrokeColor(UIColor.white.withAlphaComponent(0.30).cgColor)
         cg.setLineWidth(3.0)
-        cg.strokeEllipse(in: CGRect(x: worldPt.x - radius, y: worldPt.y - radius, width: radius * 2, height: radius * 2))
+        cg.strokeEllipse(in: CGRect(x: screenPt.x - radius, y: screenPt.y - radius, width: radius * 2, height: radius * 2))
 
         let arc = UIBezierPath(
-            arcCenter: worldPt,
+            arcCenter: screenPt,
             radius: radius,
             startAngle: -CGFloat.pi / 2,
             endAngle: -CGFloat.pi / 2 + CGFloat.pi * 2 * progress,
@@ -2835,7 +3027,7 @@ final class SheepPastureStageView: UIView {
         cg.restoreGState()
     }
 
-    /// 绘制慢悠悠飘过的 3D 奶油白云及地面投影（按天气自动调整云色）
+    /// 绘制慢悠悠飘过的 3D 奶油白云及地面投影（按天气自动调整云色，云层悬浮在高空）
     private func drawClouds(in cg: CGContext) {
         let size = activeWorldSize()
         let isStorm = (weatherKind == .rain || weatherKind == .thunderstorm)
@@ -2850,20 +3042,21 @@ final class SheepPastureStageView: UIView {
         let visibleCount = (weatherKind == .clearDay || weatherKind == .clearNight || weatherKind == .unknown) ? min(2, clouds.count) : clouds.count
         for idx in 0..<visibleCount {
             let cloud = clouds[idx]
-            let cy = size.height * cloud.yRatio
-            let s = cloud.scale
+            let proj = projectToScreen(CGPoint(x: cloud.x, y: size.height * cloud.yRatio))
+            let s = cloud.scale * proj.scale
+            let skyLift = sin(pitchRadians) * 55 * proj.scale
 
             // 地面移动软云影
             cg.saveGState()
-            cg.translateBy(x: cloud.x + 14 * s, y: cy + 44 * s)
-            cg.scaleBy(x: s, y: s * 0.65)
+            cg.translateBy(x: proj.point.x + 14 * s, y: proj.point.y + 44 * s * max(0.5, cos(pitchRadians)))
+            cg.scaleBy(x: s, y: s * 0.65 * max(0.5, cos(pitchRadians)))
             cg.setFillColor(UIColor(red: 0.16, green: 0.28, blue: 0.10, alpha: 0.12).cgColor)
             cg.fillEllipse(in: CGRect(x: -36, y: -14, width: 72, height: 28))
             cg.restoreGState()
 
             // 蓬松白云主体
             cg.saveGState()
-            cg.translateBy(x: cloud.x, y: cy)
+            cg.translateBy(x: proj.point.x, y: proj.point.y - skyLift)
             cg.scaleBy(x: s, y: s)
 
             let puffs: [(x: CGFloat, y: CGFloat, r: CGFloat)] = [
@@ -2883,6 +3076,32 @@ final class SheepPastureStageView: UIView {
             }
             cg.restoreGState()
         }
+    }
+
+    private func drawAngleHUD(in cg: CGContext) {
+        guard angleHudAlpha > 0.02 else { return }
+        let pitchInt = Int(cameraPitchDeg.rounded())
+        let yawInt = Int(cameraYawDeg.rounded())
+        let yawStr = yawInt == 0 ? "0°" : (yawInt > 0 ? "+\(yawInt)°" : "\(yawInt)°")
+        let label = "俯角 \(pitchInt)° · 旋转 \(yawStr)" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.white.withAlphaComponent(angleHudAlpha)
+        ]
+        let textSize = label.size(withAttributes: attrs)
+        let pillW = textSize.width + 24
+        let pillH: CGFloat = 26
+        let pillRect = CGRect(x: bounds.midX - pillW * 0.5, y: max(62, safeAreaInsets.top + 14), width: pillW, height: pillH)
+        let pill = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH * 0.5)
+        cg.saveGState()
+        cg.setFillColor(UIColor.black.withAlphaComponent(0.45 * angleHudAlpha).cgColor)
+        cg.addPath(pill.cgPath)
+        cg.fillPath()
+        label.draw(
+            at: CGPoint(x: pillRect.midX - textSize.width * 0.5, y: pillRect.midY - textSize.height * 0.5),
+            withAttributes: attrs
+        )
+        cg.restoreGState()
     }
 
     /// 实时同步今日天气的屏幕氛围渲染（夜空星点、多云、薄雾、雨丝、雷电、飘雪）
@@ -2979,9 +3198,15 @@ final class SheepPastureStageView: UIView {
     }
 
     private func drawParticles(in cg: CGContext, foreground: Bool) {
+        let pitchFlatten = max(0.45, cos(pitchRadians))
         for p in particles {
             let isGround = (p.kind == .ripple || p.kind == .shockwave || p.kind == .dust)
             if isGround == foreground { continue }
+
+            let proj = projectToScreen(p.pos)
+            let pos = proj.point
+            let ps = proj.scale
+            let sz = p.size * ps
 
             let progress = min(1.0, p.age / max(p.life, 0.01))
             let alpha = max(0.0, 1.0 - pow(progress, 1.6))
@@ -2992,22 +3217,22 @@ final class SheepPastureStageView: UIView {
             switch p.kind {
             case .zzz:
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: p.size, weight: .bold),
+                    .font: UIFont.systemFont(ofSize: sz, weight: .bold),
                     .foregroundColor: p.color.withAlphaComponent(alpha)
                 ]
-                ("z" as NSString).draw(at: p.pos, withAttributes: attrs)
+                ("z" as NSString).draw(at: pos, withAttributes: attrs)
 
             case .angerMark:
-                let s = p.size * (0.8 + 0.35 * sin(progress * CGFloat.pi))
+                let s = sz * (0.8 + 0.35 * sin(progress * CGFloat.pi))
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: s, weight: .heavy),
                     .foregroundColor: p.color.withAlphaComponent(alpha)
                 ]
-                ("💢" as NSString).draw(at: CGPoint(x: p.pos.x - s * 0.5, y: p.pos.y - s * 0.5), withAttributes: attrs)
+                ("💢" as NSString).draw(at: CGPoint(x: pos.x - s * 0.5, y: pos.y - s * 0.5), withAttributes: attrs)
 
             case .heart:
-                let s = p.size * (0.7 + 0.35 * (1.0 - progress))
-                cg.translateBy(x: p.pos.x, y: p.pos.y)
+                let s = sz * (0.7 + 0.35 * (1.0 - progress))
+                cg.translateBy(x: pos.x, y: pos.y)
                 cg.setFillColor(p.color.cgColor)
                 let path = UIBezierPath()
                 path.move(to: CGPoint(x: 0, y: s * 0.35))
@@ -3019,42 +3244,42 @@ final class SheepPastureStageView: UIView {
                 cg.fillPath()
 
             case .bubble:
-                let r = p.size * 0.5 * (0.7 + 0.4 * progress)
+                let r = sz * 0.5 * (0.7 + 0.4 * progress)
                 cg.setFillColor(p.color.withAlphaComponent(0.32).cgColor)
-                cg.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+                cg.fillEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
                 cg.setStrokeColor(UIColor.white.withAlphaComponent(0.85).cgColor)
                 cg.setLineWidth(1.1)
-                cg.strokeEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+                cg.strokeEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
                 cg.setFillColor(UIColor.white.withAlphaComponent(0.9).cgColor)
-                cg.fillEllipse(in: CGRect(x: p.pos.x - r * 0.45, y: p.pos.y - r * 0.5, width: r * 0.42, height: r * 0.35))
+                cg.fillEllipse(in: CGRect(x: pos.x - r * 0.45, y: pos.y - r * 0.5, width: r * 0.42, height: r * 0.35))
 
             case .steam, .dust:
-                let r = p.size * (0.6 + 0.7 * progress) * 0.5
+                let r = sz * (0.6 + 0.7 * progress) * 0.5
                 cg.setFillColor(p.color.withAlphaComponent(0.72).cgColor)
-                cg.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+                cg.fillEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
 
             case .waterSplash:
-                let r = p.size * 0.5
+                let r = sz * 0.5
                 cg.setFillColor(p.color.cgColor)
-                cg.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+                cg.fillEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
 
             case .grassChip, .sakuraPetal, .leaf:
-                cg.translateBy(x: p.pos.x, y: p.pos.y)
+                cg.translateBy(x: pos.x, y: pos.y)
                 cg.rotate(by: p.rotation)
                 cg.setFillColor(p.color.cgColor)
-                cg.fillEllipse(in: CGRect(x: -p.size * 0.5, y: -p.size * 0.32, width: p.size, height: p.size * 0.64))
+                cg.fillEllipse(in: CGRect(x: -sz * 0.5, y: -sz * 0.32, width: sz, height: sz * 0.64))
 
             case .spark:
-                cg.translateBy(x: p.pos.x, y: p.pos.y)
+                cg.translateBy(x: pos.x, y: pos.y)
                 cg.setFillColor(p.color.cgColor)
-                let r = p.size * (1.0 - progress * 0.5) * 0.5
+                let r = sz * (1.0 - progress * 0.5) * 0.5
                 cg.fillEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
 
             case .star:
-                cg.translateBy(x: p.pos.x, y: p.pos.y)
+                cg.translateBy(x: pos.x, y: pos.y)
                 cg.rotate(by: p.rotation)
                 cg.setFillColor(p.color.cgColor)
-                let r = p.size * 0.5
+                let r = sz * 0.5
                 let starPath = UIBezierPath()
                 for idx in 0..<8 {
                     let angle = CGFloat(idx) * CGFloat.pi / 4.0
@@ -3067,16 +3292,16 @@ final class SheepPastureStageView: UIView {
                 cg.fillPath()
 
             case .ripple:
-                let r = p.size + progress * 22.0
+                let r = (p.size + progress * 22.0) * ps
                 cg.setStrokeColor(p.color.withAlphaComponent(0.65 * alpha).cgColor)
-                cg.setLineWidth(1.5)
-                cg.strokeEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r * 0.65, width: r * 2, height: r * 1.3))
+                cg.setLineWidth(1.5 * ps)
+                cg.strokeEllipse(in: CGRect(x: pos.x - r, y: pos.y - r * 0.65 * pitchFlatten, width: r * 2, height: r * 1.3 * pitchFlatten))
 
             case .shockwave:
-                let r = p.size + progress * 34.0
+                let r = (p.size + progress * 34.0) * ps
                 cg.setStrokeColor(p.color.withAlphaComponent(0.85 * alpha).cgColor)
-                cg.setLineWidth(2.6 * (1.0 - progress * 0.6))
-                cg.strokeEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+                cg.setLineWidth(2.6 * (1.0 - progress * 0.6) * ps)
+                cg.strokeEllipse(in: CGRect(x: pos.x - r, y: pos.y - r * pitchFlatten, width: r * 2, height: r * 2 * pitchFlatten))
             }
 
             cg.restoreGState()

@@ -135,11 +135,19 @@ enum BlackBallRenderer {
         UIColor(red: 0.98, green: 0.88, blue: 0.28, alpha: 1)  // 明黄
     ]
 
-    static func draw(_ dog: BlackBallDogAgent, elapsedTime: CGFloat, in cg: CGContext) {
+    static func draw(
+        _ dog: BlackBallDogAgent,
+        elapsedTime: CGFloat,
+        project: (CGPoint) -> (point: CGPoint, scale: CGFloat) = { ($0, 1.0) },
+        in cg: CGContext
+    ) {
         // 1. 冲刺/引导时的彩虹彗星拖尾（还原视频 00:13-00:14）
-        drawRainbowCometTrail(dog, in: cg)
+        drawRainbowCometTrail(dog, project: project, in: cg)
 
-        let r = dog.baseRadius
+        let projected = project(dog.pos)
+        let s = projected.scale
+        let r = dog.baseRadius * s
+        let jumpPx = dog.jumpHeight * s
         let heightFactor = max(0.45, 1.0 - dog.jumpHeight / 70.0)
 
         // 2. 地面柔和阴影
@@ -148,14 +156,14 @@ enum BlackBallRenderer {
         let shadowW = r * 2.15 * heightFactor
         let shadowH = r * 0.92 * heightFactor
         cg.fillEllipse(in: CGRect(
-            x: dog.pos.x - shadowW * 0.5,
-            y: dog.pos.y + r * 0.65 - shadowH * 0.5,
+            x: projected.point.x - shadowW * 0.5,
+            y: projected.point.y + r * 0.65 - shadowH * 0.5,
             width: shadowW,
             height: shadowH
         ))
         cg.restoreGState()
 
-        let center = CGPoint(x: dog.pos.x, y: dog.pos.y - dog.jumpHeight)
+        let center = CGPoint(x: projected.point.x, y: projected.point.y - jumpPx)
 
         // 3. 后半层炫彩星环（还原视频 00:05-00:06）
         if dog.orbitRingAlpha > 0.02 {
@@ -388,7 +396,11 @@ enum BlackBallRenderer {
         }
     }
 
-    private static func drawRainbowCometTrail(_ dog: BlackBallDogAgent, in cg: CGContext) {
+    private static func drawRainbowCometTrail(
+        _ dog: BlackBallDogAgent,
+        project: (CGPoint) -> (point: CGPoint, scale: CGFloat),
+        in cg: CGContext
+    ) {
         guard dog.trailSamples.count >= 2 else { return }
         let stripes: [(offset: CGFloat, color: UIColor)] = [
             (-5.0, UIColor(red: 0.24, green: 0.86, blue: 0.54, alpha: 1)),
@@ -402,19 +414,22 @@ enum BlackBallRenderer {
 
         for stripe in stripes {
             for i in 1..<dog.trailSamples.count {
-                let p0 = dog.trailSamples[i - 1]
-                let p1 = dog.trailSamples[i]
-                let alpha = max(0, 1.0 - p1.age / 0.42) * 0.85
+                let s0 = project(dog.trailSamples[i - 1].pos)
+                let s1 = project(dog.trailSamples[i].pos)
+                let p0 = s0.point
+                let p1 = s1.point
+                let alpha = max(0, 1.0 - dog.trailSamples[i].age / 0.42) * 0.85
                 if alpha <= 0.02 { continue }
-                let dx = p1.pos.x - p0.pos.x
-                let dy = p1.pos.y - p0.pos.y
+                let dx = p1.x - p0.x
+                let dy = p1.y - p0.y
                 let len = max(0.001, hypot(dx, dy))
                 let nx = -dy / len
                 let ny = dx / len
+                let off = stripe.offset * s1.scale
                 cg.setStrokeColor(stripe.color.withAlphaComponent(alpha).cgColor)
-                cg.setLineWidth(3.2 * alpha + 0.8)
-                cg.move(to: CGPoint(x: p0.pos.x + nx * stripe.offset, y: p0.pos.y + ny * stripe.offset))
-                cg.addLine(to: CGPoint(x: p1.pos.x + nx * stripe.offset, y: p1.pos.y + ny * stripe.offset))
+                cg.setLineWidth((3.2 * alpha + 0.8) * s1.scale)
+                cg.move(to: CGPoint(x: p0.x + nx * off, y: p0.y + ny * off))
+                cg.addLine(to: CGPoint(x: p1.x + nx * off, y: p1.y + ny * off))
                 cg.strokePath()
             }
         }

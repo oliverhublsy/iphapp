@@ -319,7 +319,7 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(BLEPalette.labelGray)
                 Text("• 点击小黑球：放彩带并打开网易云听歌")
-                Text("• 双指拖动：移动牧场大世界视角")
+                Text("• 双指拖动：上下调俯视角度，左右旋转视角")
                 Text("• 轻点空草地：种嫩草喂小羊")
                 Text("• 长按空草地：种一棵新树")
                 Text("• 连点树木 5 下：删除这棵树")
