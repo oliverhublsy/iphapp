@@ -257,6 +257,31 @@ final class TrackManager: NSObject, ObservableObject {
         showToast("已清空历史轨迹")
     }
 
+    func applyBackup(
+        sessions importedSessions: [TrackSession],
+        theme importedTheme: HeatmapTheme?,
+        mapStyle importedMapStyle: MapBackdropStyle?,
+        merge: Bool
+    ) {
+        if merge {
+            let existingIDs = Set(sessions.map(\.id))
+            let newSessions = importedSessions.filter { !existingIDs.contains($0.id) }
+            sessions.append(contentsOf: newSessions)
+        } else {
+            sessions = importedSessions
+            activeSessionID = nil
+            lastRecordedLocation = nil
+        }
+        if let importedTheme {
+            theme = importedTheme
+        }
+        if let importedMapStyle {
+            mapStyle = importedMapStyle
+        }
+        rebuildHeatmap()
+        saveTracks(force: true)
+    }
+
     /// 导入标准 GPX 文件（参考 erik/derive）
     func importGPX(from url: URL) {
         let accessing = url.startAccessingSecurityScopedResource()

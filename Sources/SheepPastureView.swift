@@ -3,13 +3,22 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-// MARK: - SwiftUI 桥接视图：全屏可交互自主意识小羊牧场背景
+// MARK: - SwiftUI 桥接视图：全屏可交互自主意识小羊牧场背景（同步实时天气 + 小黑球牧羊犬 + 双指拖动视角）
 struct SheepPastureBackgroundView: UIViewRepresentable {
+    var weatherKind: WeatherKind
+    var onBlackBallTap: () -> Void
+
     func makeUIView(context: Context) -> SheepPastureStageView {
-        SheepPastureStageView()
+        let view = SheepPastureStageView()
+        view.weatherKind = weatherKind
+        view.onBlackBallTap = onBlackBallTap
+        return view
     }
 
-    func updateUIView(_ uiView: SheepPastureStageView, context: Context) {}
+    func updateUIView(_ uiView: SheepPastureStageView, context: Context) {
+        uiView.weatherKind = weatherKind
+        uiView.onBlackBallTap = onBlackBallTap
+    }
 }
 
 // MARK: - 小羊行为状态与情绪模型
@@ -103,11 +112,24 @@ private struct GrassTuft {
 }
 
 private struct PastureTree {
+    let id: UUID
     let normalizedPos: CGPoint
     let radius: CGFloat
     let isSakura: Bool
     var swayAngle: CGFloat = 0
     var swayVel: CGFloat = 0
+    var growProgress: CGFloat = 1.0
+    var tapCount: Int = 0
+    var lastTapTime: CFTimeInterval = 0
+}
+
+private struct WeatherDrop {
+    var x: CGFloat
+    var y: CGFloat
+    var speed: CGFloat
+    var length: CGFloat
+    var drift: CGFloat
+    var phase: CGFloat
 }
 
 private struct PastureCloud {
@@ -148,20 +170,44 @@ private struct PastureParticle {
 
 // MARK: - 60Hz CADisplayLink 驱动的俯视微缩黏土风牧场舞台
 final class SheepPastureStageView: UIView {
+    var weatherKind: WeatherKind = .clearDay {
+        didSet {
+            if oldValue != weatherKind {
+                configureWeatherState()
+            }
+        }
+    }
+    var onBlackBallTap: (() -> Void)?
+
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsedTime: CGFloat = 0
 
-    // 静态手绘地形离屏缓存（避免每帧重绘复杂草地与花朵，丝滑省电）
+    // 静态手绘地形离屏缓存（大世界尺寸，支持双指平移视角）
     private var terrainCache: UIImage?
-    private var cachedSize: CGSize = .zero
+    private var cachedBoundsSize: CGSize = .zero
+    private var worldSize: CGSize = .zero
+
+    // 双指摄像头视角平移状态
+    private var cameraOffset: CGPoint = .zero
+    private var cameraVelocity: CGPoint = .zero
+    private var isPanningCamera = false
+    private var lastPanMidpoint: CGPoint = .zero
+    private var lastPanTimestamp: CFTimeInterval = 0
+    private var activeTouches: Set<UITouch> = []
 
     // 场景实体
     private var sheepList: [SheepAgent] = []
+    private var blackBallDog: BlackBallDogAgent?
     private var grassTufts: [GrassTuft] = []
     private var trees: [PastureTree] = []
     private var clouds: [PastureCloud] = []
     private var particles: [PastureParticle] = []
+
+    // 实时天气动态粒子（雨滴 / 雪花 / 闪电 / 雾气）
+    private var weatherDrops: [WeatherDrop] = []
+    private var lightningAlpha: CGFloat = 0
+    private var nextLightningTimer: CGFloat = 4.0
 
     // 触摸交互状态（无手图形，直接以触摸点代表用户的手）
     private var activeTouchID: ObjectIdentifier?
@@ -175,17 +221,33 @@ final class SheepPastureStageView: UIView {
     private var didMoveSignificantly = false
     private var screenShakeAmount: CGFloat = 0
 
+    // 长按空地种树状态（方案 A：轻点种草，长按 0.45s 种树）
+    private var pendingTreePlantWorldPoint: CGPoint? = nil
+    private var longPressStartTime: CFTimeInterval = 0
+    private var didPlantTreeDuringHold = false
+    private let treePlantHoldDuration: CFTimeInterval = 0.45
+
     // 触感反馈器
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
     private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
+    private var backupObserver: NSObjectProtocol?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor(red: 0.45, green: 0.67, blue: 0.24, alpha: 1)
-        isMultipleTouchEnabled = false
+        isMultipleTouchEnabled = true
         setupTreesAndClouds()
+        configureWeatherState()
+        backupObserver = NotificationCenter.default.addObserver(
+            forName: .xiaooDidRestoreBackup,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.reloadPersistedPasture()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -203,6 +265,9 @@ final class SheepPastureStageView: UIView {
 
     deinit {
         stopLoop()
+        if let backupObserver {
+            NotificationCenter.default.removeObserver(backupObserver)
+        }
     }
 
     private func startLoop() {
@@ -224,22 +289,51 @@ final class SheepPastureStageView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 10, bounds.height > 10 else { return }
-        if bounds.size != cachedSize {
-            let previousSize = cachedSize
-            cachedSize = bounds.size
-            terrainCache = renderStaticTerrain(size: bounds.size)
+        if bounds.size != cachedBoundsSize {
+            let previousWorld = worldSize
+            cachedBoundsSize = bounds.size
+            // 牧场世界尺寸大于屏幕，支持双指顺滑平移探索四周草地与森林
+            worldSize = CGSize(width: bounds.width * 1.75, height: bounds.height * 1.65)
+            terrainCache = renderStaticTerrain(size: worldSize)
+
             if sheepList.isEmpty {
-                spawnInitialSheep(in: bounds.size)
-                spawnInitialGrass(in: bounds.size)
-            } else if previousSize.width > 0 && previousSize.height > 0 {
-                // 屏幕尺寸变化时按比例平滑映射小羊坐标
-                let sx = bounds.width / previousSize.width
-                let sy = bounds.height / previousSize.height
+                cameraOffset = CGPoint(
+                    x: (worldSize.width - bounds.width) * 0.5,
+                    y: (worldSize.height - bounds.height) * 0.5
+                )
+                spawnInitialSheep(in: worldSize)
+                spawnInitialBlackBall(in: worldSize)
+                loadOrSpawnPastureProps(in: worldSize)
+                configureWeatherState()
+            } else if previousWorld.width > 0 && previousWorld.height > 0 {
+                let sx = worldSize.width / previousWorld.width
+                let sy = worldSize.height / previousWorld.height
                 for sheep in sheepList {
                     sheep.pos = CGPoint(x: sheep.pos.x * sx, y: sheep.pos.y * sy)
                 }
+                if let dog = blackBallDog {
+                    dog.pos = CGPoint(x: dog.pos.x * sx, y: dog.pos.y * sy)
+                }
+                cameraOffset = clampedCameraOffset(CGPoint(x: cameraOffset.x * sx, y: cameraOffset.y * sy))
             }
         }
+    }
+
+    private func screenToWorld(_ pt: CGPoint) -> CGPoint {
+        CGPoint(x: pt.x + cameraOffset.x, y: pt.y + cameraOffset.y)
+    }
+
+    private func clampedCameraOffset(_ raw: CGPoint) -> CGPoint {
+        let maxX = max(0, worldSize.width - bounds.width)
+        let maxY = max(0, worldSize.height - bounds.height)
+        return CGPoint(
+            x: min(max(raw.x, 0), maxX),
+            y: min(max(raw.y, 0), maxY)
+        )
+    }
+
+    private func activeWorldSize() -> CGSize {
+        (worldSize.width > 10 && worldSize.height > 10) ? worldSize : bounds.size
     }
 
     // MARK: - 地形几何定义（精准呼应参考视频：左侧蜿蜒天蓝小溪 + 偏右奶油土路 + 右下金黄麦田 + 蓬松树群 + 粉红樱花树）
@@ -272,31 +366,135 @@ final class SheepPastureStageView: UIView {
     }
 
     private func playableBounds(in size: CGSize) -> CGRect {
-        let topInset = max(108, safeAreaInsets.top + 86)
-        let bottomInset = max(92, safeAreaInsets.bottom + 76)
+        let insetX: CGFloat = 32
+        let insetY: CGFloat = 44
         return CGRect(
-            x: 24,
-            y: topInset,
-            width: max(60, size.width - 48),
-            height: max(120, size.height - topInset - bottomInset)
+            x: insetX,
+            y: insetY,
+            width: max(60, size.width - insetX * 2),
+            height: max(120, size.height - insetY * 2)
         )
     }
 
     private func setupTreesAndClouds() {
-        trees = [
-            PastureTree(normalizedPos: CGPoint(x: 0.10, y: 0.18), radius: 24, isSakura: false),
-            PastureTree(normalizedPos: CGPoint(x: 0.31, y: 0.15), radius: 18, isSakura: false),
-            PastureTree(normalizedPos: CGPoint(x: 0.57, y: 0.16), radius: 17, isSakura: false),
-            PastureTree(normalizedPos: CGPoint(x: 0.90, y: 0.19), radius: 24, isSakura: false),
-            PastureTree(normalizedPos: CGPoint(x: 0.09, y: 0.67), radius: 24, isSakura: true),   // 左下角标志性粉红樱花树
-            PastureTree(normalizedPos: CGPoint(x: 0.25, y: 0.81), radius: 20, isSakura: false),
-            PastureTree(normalizedPos: CGPoint(x: 0.93, y: 0.77), radius: 25, isSakura: false)
-        ]
+        let savedTrees = PastureStorage.load()?.trees ?? PastureStorage.defaultTrees()
+        trees = savedTrees.map {
+            PastureTree(
+                id: $0.id,
+                normalizedPos: CGPoint(x: $0.normalizedX, y: $0.normalizedY),
+                radius: CGFloat($0.radius),
+                isSakura: $0.isSakura
+            )
+        }
 
         clouds = [
             PastureCloud(x: 240, yRatio: 0.14, scale: 1.05, speed: 7.5),
-            PastureCloud(x: 50, yRatio: 0.34, scale: 0.78, speed: 5.2)
+            PastureCloud(x: 50, yRatio: 0.34, scale: 0.78, speed: 5.2),
+            PastureCloud(x: 420, yRatio: 0.56, scale: 0.92, speed: 6.2),
+            PastureCloud(x: 160, yRatio: 0.76, scale: 0.84, speed: 4.8)
         ]
+    }
+
+    private func spawnInitialBlackBall(in size: CGSize) {
+        blackBallDog = BlackBallDogAgent(pos: CGPoint(x: size.width * 0.50, y: size.height * 0.48))
+    }
+
+    private func loadOrSpawnPastureProps(in size: CGSize) {
+        if let saved = PastureStorage.load() {
+            trees = saved.trees.map {
+                PastureTree(
+                    id: $0.id,
+                    normalizedPos: CGPoint(x: $0.normalizedX, y: $0.normalizedY),
+                    radius: CGFloat($0.radius),
+                    isSakura: $0.isSakura
+                )
+            }
+            grassTufts = saved.grassTufts.map {
+                GrassTuft(
+                    pos: CGPoint(x: size.width * CGFloat($0.normalizedX), y: size.height * CGFloat($0.normalizedY)),
+                    amount: CGFloat($0.amount),
+                    growProgress: 1.0
+                )
+            }
+        } else {
+            spawnInitialGrass(in: size)
+            persistPastureProps()
+        }
+    }
+
+    private func reloadPersistedPasture() {
+        let size = activeWorldSize()
+        guard size.width > 10, size.height > 10 else { return }
+        loadOrSpawnPastureProps(in: size)
+    }
+
+    private func persistPastureProps() {
+        let size = activeWorldSize()
+        guard size.width > 10, size.height > 10 else { return }
+        let savedTrees = trees.map {
+            SavedPastureTree(
+                id: $0.id,
+                normalizedX: Double($0.normalizedPos.x),
+                normalizedY: Double($0.normalizedPos.y),
+                radius: Double($0.radius),
+                isSakura: $0.isSakura
+            )
+        }
+        let savedGrass = grassTufts.map {
+            SavedGrassTuft(
+                id: $0.id,
+                normalizedX: Double($0.pos.x / size.width),
+                normalizedY: Double($0.pos.y / size.height),
+                amount: Double($0.amount)
+            )
+        }
+        PastureStorage.save(PastureSnapshot(trees: savedTrees, grassTufts: savedGrass))
+    }
+
+    private func configureWeatherState() {
+        let w = max(bounds.width, 390)
+        let h = max(bounds.height, 844)
+        weatherDrops.removeAll()
+        lightningAlpha = 0
+
+        switch weatherKind {
+        case .rain:
+            for _ in 0..<75 {
+                weatherDrops.append(WeatherDrop(
+                    x: CGFloat.random(in: 0...w),
+                    y: CGFloat.random(in: 0...h),
+                    speed: CGFloat.random(in: 420...620),
+                    length: CGFloat.random(in: 12...20),
+                    drift: -65,
+                    phase: CGFloat.random(in: 0...6)
+                ))
+            }
+        case .thunderstorm:
+            for _ in 0..<110 {
+                weatherDrops.append(WeatherDrop(
+                    x: CGFloat.random(in: 0...w),
+                    y: CGFloat.random(in: 0...h),
+                    speed: CGFloat.random(in: 520...760),
+                    length: CGFloat.random(in: 16...26),
+                    drift: -105,
+                    phase: CGFloat.random(in: 0...6)
+                ))
+            }
+            nextLightningTimer = CGFloat.random(in: 2.5...5.5)
+        case .snow:
+            for _ in 0..<68 {
+                weatherDrops.append(WeatherDrop(
+                    x: CGFloat.random(in: 0...w),
+                    y: CGFloat.random(in: 0...h),
+                    speed: CGFloat.random(in: 36...78),
+                    length: CGFloat.random(in: 3.0...6.2),
+                    drift: CGFloat.random(in: -18...18),
+                    phase: CGFloat.random(in: 0...(CGFloat.pi * 2))
+                ))
+            }
+        default:
+            break
+        }
     }
 
     private func spawnInitialSheep(in size: CGSize) {
@@ -374,10 +572,14 @@ final class SheepPastureStageView: UIView {
         lastTimestamp = link.timestamp
         elapsedTime += dt
 
+        updateCameraInertia(dt: dt)
+        updateLongPressTreePlanting()
         updateClouds(dt: dt)
         updateTrees(dt: dt)
         updateGrass(dt: dt)
         updateSheepAI(dt: dt)
+        updateBlackBallAI(dt: dt)
+        updateWeather(dt: dt)
         updateParticles(dt: dt)
 
         if screenShakeAmount > 0.05 {
@@ -389,18 +591,53 @@ final class SheepPastureStageView: UIView {
         setNeedsDisplay()
     }
 
+    private func updateCameraInertia(dt: CGFloat) {
+        guard !isPanningCamera else { return }
+        if hypot(cameraVelocity.x, cameraVelocity.y) > 4.0 {
+            let next = CGPoint(
+                x: cameraOffset.x + cameraVelocity.x * dt,
+                y: cameraOffset.y + cameraVelocity.y * dt
+            )
+            cameraOffset = clampedCameraOffset(next)
+            let decay = pow(0.025, dt)
+            cameraVelocity.x *= decay
+            cameraVelocity.y *= decay
+        } else {
+            cameraVelocity = .zero
+        }
+    }
+
+    private func updateLongPressTreePlanting() {
+        guard let worldPt = pendingTreePlantWorldPoint, !didPlantTreeDuringHold else { return }
+        let held = CACurrentMediaTime() - longPressStartTime
+        if held >= treePlantHoldDuration {
+            didPlantTreeDuringHold = true
+            pendingTreePlantWorldPoint = nil
+            plantTree(at: worldPt)
+        }
+    }
+
     private func updateClouds(dt: CGFloat) {
-        guard bounds.width > 0 else { return }
+        let w = activeWorldSize().width
+        guard w > 0 else { return }
+        let speedMultiplier: CGFloat = (weatherKind == .thunderstorm || weatherKind == .rain) ? 1.85 : 1.0
         for i in clouds.indices {
-            clouds[i].x += clouds[i].speed * dt
-            if clouds[i].x > bounds.width + 90 {
-                clouds[i].x = -90
+            clouds[i].x += clouds[i].speed * speedMultiplier * dt
+            if clouds[i].x > w + 120 {
+                clouds[i].x = -120
             }
         }
     }
 
     private func updateTrees(dt: CGFloat) {
+        let now = CACurrentMediaTime()
         for i in trees.indices {
+            if trees[i].growProgress < 1.0 {
+                trees[i].growProgress = min(1.0, trees[i].growProgress + dt * 3.6)
+            }
+            if trees[i].tapCount > 0 && now - trees[i].lastTapTime > 4.0 {
+                trees[i].tapCount = 0
+            }
             let springK: CGFloat = 110.0
             let damping: CGFloat = 7.5
             let acc = -springK * trees[i].swayAngle - damping * trees[i].swayVel
@@ -411,6 +648,342 @@ final class SheepPastureStageView: UIView {
                 trees[i].swayVel = 0
             }
         }
+    }
+
+    private func updateWeather(dt: CGFloat) {
+        let w = max(bounds.width, 1)
+        let h = max(bounds.height, 1)
+
+        if weatherKind == .thunderstorm {
+            if lightningAlpha > 0.01 {
+                lightningAlpha = max(0, lightningAlpha - dt * 2.8)
+            }
+            nextLightningTimer -= dt
+            if nextLightningTimer <= 0 {
+                lightningAlpha = CGFloat.random(in: 0.42...0.70)
+                nextLightningTimer = CGFloat.random(in: 4.5...9.5)
+            }
+        } else {
+            lightningAlpha = 0
+        }
+
+        guard !weatherDrops.isEmpty else { return }
+        for i in weatherDrops.indices {
+            if weatherKind == .snow {
+                weatherDrops[i].y += weatherDrops[i].speed * dt
+                weatherDrops[i].x += (weatherDrops[i].drift + sin(elapsedTime * 2.1 + weatherDrops[i].phase) * 18) * dt
+            } else {
+                weatherDrops[i].y += weatherDrops[i].speed * dt
+                weatherDrops[i].x += weatherDrops[i].drift * dt
+            }
+            if weatherDrops[i].y > h + 20 {
+                weatherDrops[i].y = -CGFloat.random(in: 10...40)
+                weatherDrops[i].x = CGFloat.random(in: -40...(w + 80))
+                if (weatherKind == .rain || weatherKind == .thunderstorm) && Int.random(in: 0..<18) == 0 {
+                    let worldDrop = screenToWorld(CGPoint(x: CGFloat.random(in: 20...(w - 20)), y: CGFloat.random(in: 60...(h - 60))))
+                    spawnParticle(.ripple, at: worldDrop, count: 1)
+                }
+            }
+            if weatherDrops[i].x < -60 {
+                weatherDrops[i].x = w + 40
+            } else if weatherDrops[i].x > w + 90 {
+                weatherDrops[i].x = -30
+            }
+        }
+    }
+
+    // MARK: - 小黑球牧羊犬自主意识 & 牧羊 AI
+    private func updateBlackBallAI(dt: CGFloat) {
+        guard let dog = blackBallDog else { return }
+        let size = activeWorldSize()
+        let area = playableBounds(in: size)
+
+        dog.moodTimer += dt
+        dog.orbitPhase += dt * 3.2
+        dog.particleCooldown = max(0, dog.particleCooldown - dt)
+        dog.trailCooldown = max(0, dog.trailCooldown - dt)
+
+        // 挤压回弹与旋转回正
+        dog.squashX += (1.0 - dog.squashX) * min(1, dt * 10)
+        dog.squashY += (1.0 - dog.squashY) * min(1, dt * 10)
+        if dog.mood != .celebrating && dog.mood != .curious {
+            dog.bodyRotation *= pow(0.05, dt)
+        }
+
+        // 自然眨眼
+        dog.blinkTimer -= dt
+        if dog.blinkTimer <= 0 {
+            if dog.isBlinking {
+                dog.isBlinking = false
+                dog.blinkTimer = CGFloat.random(in: 2.0...4.8)
+            } else {
+                dog.isBlinking = true
+                dog.blinkTimer = 0.13
+            }
+        }
+
+        // 垂直跳跃物理
+        if dog.jumpHeight > 0 || dog.jumpVel > 0 {
+            dog.jumpVel -= 410 * dt
+            dog.jumpHeight += dog.jumpVel * dt
+            if dog.jumpHeight <= 0 {
+                dog.jumpHeight = 0
+                dog.jumpVel = 0
+                dog.squashX = 1.22
+                dog.squashY = 0.80
+            }
+        }
+
+        // 彩虹拱弧 & 炫彩星环衰减
+        if dog.rainbowArcProgress > 0 {
+            dog.rainbowArcProgress += dt * 0.85
+            if dog.rainbowArcProgress >= 1.0 {
+                dog.rainbowArcProgress = 0
+            }
+        }
+        let targetRingAlpha: CGFloat = (dog.mood == .celebrating || dog.mood == .joyful) ? 1.0 : 0.0
+        dog.orbitRingAlpha += (targetRingAlpha - dog.orbitRingAlpha) * min(1, dt * 6.0)
+
+        // 彩虹拖尾采样更新
+        for i in dog.trailSamples.indices {
+            dog.trailSamples[i].age += dt
+        }
+        dog.trailSamples.removeAll { $0.age > 0.42 }
+
+        // 1. 高优先级牧羊犬职责：发现打架小羊 -> 立刻生气冲去劝架！
+        if dog.mood != .celebrating {
+            if let fighter = sheepList.first(where: { $0.state == .fightPrepare || $0.state == .fightCharge }) {
+                if dog.mood != .angry {
+                    dog.mood = .angry
+                    dog.shape = .triangle
+                    dog.moodTimer = 0
+                    dog.moodDuration = 3.5
+                    dog.targetSheepID = fighter.id
+                    dog.jumpVel = 120
+                    spawnParticle(.angerMark, at: CGPoint(x: dog.pos.x, y: dog.pos.y - 26), count: 1)
+                }
+            }
+        }
+
+        // 计算羊群中心点
+        let flockCenter: CGPoint = {
+            guard !sheepList.isEmpty else { return CGPoint(x: size.width * 0.5, y: size.height * 0.5) }
+            let sum = sheepList.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.pos.x, y: $0.y + $1.pos.y) }
+            return CGPoint(x: sum.x / CGFloat(sheepList.count), y: sum.y / CGFloat(sheepList.count))
+        }()
+
+        switch dog.mood {
+        case .celebrating:
+            dog.bodyRotation += dt * 4.5
+            if dog.jumpHeight == 0 && dog.moodTimer < 1.2 {
+                dog.jumpVel = 135
+            }
+            if dog.moodTimer >= dog.moodDuration {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .angry:
+            // 冲去劝架两只打架的小羊
+            if let fighter = sheepList.first(where: { $0.state == .fightPrepare || $0.state == .fightCharge }) {
+                let arrived = moveBlackBall(dog, toward: fighter.pos, speed: 190, emitTrail: true, dt: dt)
+                if arrived || hypot(fighter.pos.x - dog.pos.x, fighter.pos.y - dog.pos.y) < 34 {
+                    // 强力劝架！把打架小羊劝开并恢复和平
+                    for s in sheepList where s.state == .fightPrepare || s.state == .fightCharge {
+                        s.state = .wandering
+                        s.fightPartnerID = nil
+                        s.stateTimer = 0
+                        s.stateDuration = 4.0
+                        s.targetPos = CGPoint(
+                            x: min(max(flockCenter.x + CGFloat.random(in: -90...90), area.minX), area.maxX),
+                            y: min(max(flockCenter.y + CGFloat.random(in: -90...90), area.minY), area.maxY)
+                        )
+                        s.jumpVel = 100
+                    }
+                    spawnParticle(.shockwave, at: dog.pos, count: 1)
+                    spawnParticle(.spark, at: dog.pos, count: 8)
+                    dog.mood = .joyful
+                    dog.shape = .circle
+                    dog.moodTimer = 0
+                    dog.moodDuration = 2.6
+                    dog.rainbowArcProgress = 0.04
+                    dog.jumpVel = 130
+                }
+            } else {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .herding:
+            // 引导走散或饿肚子的小羊
+            if let sid = dog.targetSheepID,
+               let targetSheep = sheepList.first(where: { $0.id == sid }),
+               targetSheep.state != .grabbed {
+                // 绕到小羊外侧轻推它朝羊群中心移动
+                let dx = targetSheep.pos.x - flockCenter.x
+                let dy = targetSheep.pos.y - flockCenter.y
+                let dist = max(1, hypot(dx, dy))
+                let flankTarget = CGPoint(
+                    x: min(max(targetSheep.pos.x + (dx / dist) * 28, area.minX), area.maxX),
+                    y: min(max(targetSheep.pos.y + (dy / dist) * 28, area.minY), area.maxY)
+                )
+                let arrived = moveBlackBall(dog, toward: flankTarget, speed: 158, emitTrail: true, dt: dt)
+                if arrived || hypot(targetSheep.pos.x - dog.pos.x, targetSheep.pos.y - dog.pos.y) < 38 {
+                    // 指导小羊回到羊群中心或最近的青草旁
+                    if let grass = nearestGrassTuft(to: targetSheep.pos, maxDistance: 240), targetSheep.hunger > 0.35 {
+                        targetSheep.targetPos = grass.pos
+                        targetSheep.targetGrassID = grass.id
+                    } else {
+                        targetSheep.targetPos = CGPoint(
+                            x: min(max(flockCenter.x + CGFloat.random(in: -70...70), area.minX), area.maxX),
+                            y: min(max(flockCenter.y + CGFloat.random(in: -70...70), area.minY), area.maxY)
+                        )
+                    }
+                    targetSheep.state = .wandering
+                    targetSheep.stateTimer = 0
+                    targetSheep.stateDuration = 5.0
+                    targetSheep.jumpVel = 85
+                    spawnParticle(.star, at: CGPoint(x: dog.pos.x, y: dog.pos.y - 22), count: 3)
+
+                    dog.targetSheepID = nil
+                    dog.mood = .joyful
+                    dog.shape = .egg
+                    dog.moodTimer = 0
+                    dog.moodDuration = 2.4
+                    dog.rainbowArcProgress = 0.04
+                    dog.jumpVel = 115
+                } else if dog.moodTimer >= dog.moodDuration {
+                    dog.targetSheepID = nil
+                    chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+                }
+            } else {
+                dog.targetSheepID = nil
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .joyful:
+            if dog.jumpHeight == 0 && Int(dog.moodTimer * 6) % 5 == 0 {
+                dog.jumpVel = 110
+            }
+            if dog.particleCooldown <= 0 {
+                dog.particleCooldown = 0.55
+                spawnParticle(.star, at: CGPoint(x: dog.pos.x, y: dog.pos.y - 24), count: 1)
+            }
+            if dog.moodTimer >= dog.moodDuration {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .curious:
+            dog.bodyRotation = sin(elapsedTime * 3.5) * 0.22
+            if dog.moodTimer >= dog.moodDuration {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .sad:
+            dog.squashX = 0.92
+            dog.squashY = 0.92
+            if dog.moodTimer >= dog.moodDuration {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .sleepy:
+            if dog.particleCooldown <= 0 {
+                dog.particleCooldown = 1.35
+                spawnParticle(.zzz, at: CGPoint(x: dog.pos.x + 12, y: dog.pos.y - 20), count: 1)
+            }
+            if dog.moodTimer >= dog.moodDuration {
+                dog.jumpVel = 95
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+
+        case .calm:
+            if let target = dog.targetPos {
+                let arrived = moveBlackBall(dog, toward: target, speed: 68, emitTrail: false, dt: dt)
+                if arrived || dog.moodTimer >= dog.moodDuration {
+                    chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+                }
+            } else {
+                chooseNextBlackBallMood(dog, flockCenter: flockCenter, size: size)
+            }
+        }
+
+        dog.pos.x = min(max(dog.pos.x, area.minX), area.maxX)
+        dog.pos.y = min(max(dog.pos.y, area.minY), area.maxY)
+    }
+
+    private func chooseNextBlackBallMood(_ dog: BlackBallDogAgent, flockCenter: CGPoint, size: CGSize) {
+        let area = playableBounds(in: size)
+        dog.moodTimer = 0
+        dog.bodyRotation = 0
+
+        // 1. 优先检查是否有走散太远的小羊（牧羊犬巡逻职责）
+        if let stray = sheepList
+            .filter({ $0.state == .wandering || $0.state == .grazing })
+            .max(by: { hypot($0.pos.x - flockCenter.x, $0.pos.y - flockCenter.y) < hypot($1.pos.x - flockCenter.x, $1.pos.y - flockCenter.y) }),
+           hypot(stray.pos.x - flockCenter.x, stray.pos.y - flockCenter.y) > 175 {
+            dog.mood = .herding
+            dog.shape = .circle
+            dog.targetSheepID = stray.id
+            dog.moodDuration = 6.5
+            return
+        }
+
+        // 2. 自主情绪轮换（喜、乐/好奇、哀、困、悠闲巡护）
+        let roll = CGFloat.random(in: 0...1)
+        if roll < 0.20 {
+            dog.mood = .joyful
+            dog.shape = Bool.random() ? .triangle : .circle
+            dog.rainbowArcProgress = 0.04
+            dog.jumpVel = 120
+            dog.moodDuration = CGFloat.random(in: 2.6...4.0)
+        } else if roll < 0.38 {
+            dog.mood = .curious
+            dog.shape = Bool.random() ? .hexagon : .egg
+            dog.moodDuration = CGFloat.random(in: 3.0...4.8)
+        } else if roll < 0.48 {
+            dog.mood = .sad
+            dog.shape = .circle
+            dog.moodDuration = CGFloat.random(in: 2.8...4.2)
+        } else if roll < 0.58 {
+            dog.mood = .sleepy
+            dog.shape = .circle
+            dog.moodDuration = CGFloat.random(in: 4.5...7.0)
+        } else {
+            dog.mood = .calm
+            dog.shape = .circle
+            let patrolAngle = CGFloat.random(in: 0...(CGFloat.pi * 2))
+            let patrolDist = CGFloat.random(in: 55...140)
+            dog.targetPos = CGPoint(
+                x: min(max(flockCenter.x + cos(patrolAngle) * patrolDist, area.minX), area.maxX),
+                y: min(max(flockCenter.y + sin(patrolAngle) * patrolDist, area.minY), area.maxY)
+            )
+            dog.moodDuration = CGFloat.random(in: 3.5...6.0)
+        }
+    }
+
+    private func moveBlackBall(_ dog: BlackBallDogAgent, toward target: CGPoint, speed: CGFloat, emitTrail: Bool, dt: CGFloat) -> Bool {
+        let dx = target.x - dog.pos.x
+        let dy = target.y - dog.pos.y
+        let dist = hypot(dx, dy)
+        if dist <= 8.0 {
+            dog.vel = .zero
+            dog.eyeLookOffset = CGPoint(x: dog.eyeLookOffset.x * 0.85, y: dog.eyeLookOffset.y * 0.85)
+            return true
+        }
+        let nx = dx / dist
+        let ny = dy / dist
+        let stepDist = min(dist, speed * dt)
+        dog.pos.x += nx * stepDist
+        dog.pos.y += ny * stepDist
+        dog.facingAngle = atan2(ny, nx)
+        dog.eyeLookOffset = CGPoint(x: nx * 5.2, y: ny * 3.6)
+
+        if emitTrail && dog.trailCooldown <= 0 {
+            dog.trailCooldown = 0.022
+            dog.trailSamples.append(RainbowTrailSample(pos: CGPoint(x: dog.pos.x, y: dog.pos.y - dog.jumpHeight), age: 0))
+            if dog.trailSamples.count > 26 {
+                dog.trailSamples.removeFirst()
+            }
+        }
+        return dist - stepDist <= 8.0
     }
 
     private func updateGrass(dt: CGFloat) {
@@ -424,7 +997,8 @@ final class SheepPastureStageView: UIView {
 
     // MARK: - 小羊自主意识 AI 状态机
     private func updateSheepAI(dt: CGFloat) {
-        let area = playableBounds(in: bounds.size)
+        let size = activeWorldSize()
+        let area = playableBounds(in: size)
 
         for sheep in sheepList {
             sheep.stateTimer += dt
@@ -497,7 +1071,7 @@ final class SheepPastureStageView: UIView {
                         chooseNextAutonomousState(for: sheep)
                     }
                 } else {
-                    sheep.targetPos = randomLandPoint(in: bounds.size)
+                    sheep.targetPos = randomLandPoint(in: size)
                 }
 
             case .grazing:
@@ -541,10 +1115,10 @@ final class SheepPastureStageView: UIView {
                 }
 
             case .goingToBath:
-                let target = sheep.targetPos ?? randomStreamBathPoint(near: sheep.pos, in: bounds.size)
+                let target = sheep.targetPos ?? randomStreamBathPoint(near: sheep.pos, in: size)
                 sheep.targetPos = target
                 let arrived = moveSheep(sheep, toward: target, speed: 46.0, dt: dt)
-                if arrived || isInStream(sheep.pos, in: bounds.size, margin: -4) {
+                if arrived || isInStream(sheep.pos, in: size, margin: -4) {
                     sheep.state = .bathing
                     sheep.stateTimer = 0
                     sheep.stateDuration = CGFloat.random(in: 5.5...8.5)
@@ -578,7 +1152,7 @@ final class SheepPastureStageView: UIView {
                     sheep.state = .wandering
                     sheep.stateTimer = 0
                     sheep.stateDuration = 4.5
-                    sheep.targetPos = randomLandPoint(in: bounds.size)
+                    sheep.targetPos = randomLandPoint(in: size)
                 }
 
             case .startled:
@@ -784,6 +1358,7 @@ final class SheepPastureStageView: UIView {
     }
 
     private func chooseNextAutonomousState(for sheep: SheepAgent) {
+        let size = activeWorldSize()
         sheep.stateTimer = 0
         sheep.fightPartnerID = nil
 
@@ -791,14 +1366,14 @@ final class SheepPastureStageView: UIView {
         let bathThreshold: CGFloat = sheep.personality == .neat ? 0.52 : 0.30
         if sheep.cleanliness < bathThreshold {
             sheep.state = .goingToBath
-            sheep.targetPos = randomStreamBathPoint(near: sheep.pos, in: bounds.size)
+            sheep.targetPos = randomStreamBathPoint(near: sheep.pos, in: size)
             sheep.stateDuration = 12.0
             return
         }
 
         // 2. 特别困 -> 原地或树荫边睡觉打呼噜
         let sleepThreshold: CGFloat = sheep.personality == .sleepy ? 0.48 : 0.28
-        if sheep.energy < sleepThreshold && !isInStream(sheep.pos, in: bounds.size, margin: 6) {
+        if sheep.energy < sleepThreshold && !isInStream(sheep.pos, in: size, margin: 6) {
             sheep.state = .sleeping
             sheep.stateDuration = CGFloat.random(in: 8.5...14.0)
             return
@@ -822,7 +1397,7 @@ final class SheepPastureStageView: UIView {
 
         // 4. 饿了 -> 就地低头吃草
         let hungerThreshold: CGFloat = sheep.personality == .foodie ? 0.42 : 0.62
-        if sheep.hunger > hungerThreshold && !isInStream(sheep.pos, in: bounds.size, margin: 6) {
+        if sheep.hunger > hungerThreshold && !isInStream(sheep.pos, in: size, margin: 6) {
             sheep.state = .grazing
             sheep.stateDuration = CGFloat.random(in: 4.5...7.5)
             return
@@ -830,15 +1405,15 @@ final class SheepPastureStageView: UIView {
 
         // 5. 否则按性格概率随机挑一个生动动作
         let roll = CGFloat.random(in: 0...1)
-        if roll < 0.14 && !isInStream(sheep.pos, in: bounds.size, margin: 6) {
+        if roll < 0.14 && !isInStream(sheep.pos, in: size, margin: 6) {
             sheep.state = .sleeping
             sheep.stateDuration = CGFloat.random(in: 7.5...12.0)
-        } else if roll < 0.38 && !isInStream(sheep.pos, in: bounds.size, margin: 6) {
+        } else if roll < 0.38 && !isInStream(sheep.pos, in: size, margin: 6) {
             sheep.state = .grazing
             sheep.stateDuration = CGFloat.random(in: 4.0...7.0)
         } else if roll < 0.46 {
             sheep.state = .goingToBath
-            sheep.targetPos = randomStreamBathPoint(near: sheep.pos, in: bounds.size)
+            sheep.targetPos = randomStreamBathPoint(near: sheep.pos, in: size)
             sheep.stateDuration = 11.0
         } else if roll < 0.54 {
             // 找一只空闲伙伴来场偶发打架
@@ -849,12 +1424,12 @@ final class SheepPastureStageView: UIView {
                 triggerFight(between: sheep, and: partner)
             } else {
                 sheep.state = .wandering
-                sheep.targetPos = randomLandPoint(in: bounds.size)
+                sheep.targetPos = randomLandPoint(in: size)
                 sheep.stateDuration = CGFloat.random(in: 3.5...7.0)
             }
         } else {
             sheep.state = .wandering
-            sheep.targetPos = randomLandPoint(in: bounds.size)
+            sheep.targetPos = randomLandPoint(in: size)
             sheep.stateDuration = CGFloat.random(in: 3.5...7.0)
         }
     }
@@ -936,47 +1511,90 @@ final class SheepPastureStageView: UIView {
         return best
     }
 
-    // MARK: - 触摸交互（不渲染手，直接触摸即互动！）
+    // MARK: - 触摸交互（单指互动 + 双指拖动视角 + 长按空地种树 + 点树5下删树 + 点小黑球听歌）
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.formUnion(touches)
+
+        // 双指及以上：切换为平滑移动牧场视角模式
+        if activeTouches.count >= 2 {
+            cancelSingleTouchInteraction()
+            isPanningCamera = true
+            cameraVelocity = .zero
+            lastPanMidpoint = midpointOfActiveTouches()
+            lastPanTimestamp = CACurrentMediaTime()
+            return
+        }
+
         guard let touch = touches.first else { return }
-        let pt = touch.location(in: self)
+        let screenPt = touch.location(in: self)
+        let worldPt = screenToWorld(screenPt)
         activeTouchID = ObjectIdentifier(touch)
-        touchStartPoint = pt
-        touchCurrentPoint = pt
-        lastTouchPoint = pt
+        touchStartPoint = screenPt
+        touchCurrentPoint = screenPt
+        lastTouchPoint = screenPt
         touchStartTime = CACurrentMediaTime()
         didMoveSignificantly = false
+        didPlantTreeDuringHold = false
         petAccumulatedDistance = 0
         grabbedSheep = nil
         pettingSheep = nil
+        pendingTreePlantWorldPoint = nil
+
+        lightImpact.prepare()
+        mediumImpact.prepare()
+        heavyImpact.prepare()
 
         // 如果按在某只小羊身上，准备识别是「轻戳 / 温柔抚摸 / 拎起来拖走」
-        if let hit = sheepHitTest(at: pt) {
+        if let hit = sheepHitTest(at: worldPt) {
             pettingSheep = hit
-            lightImpact.prepare()
-            mediumImpact.prepare()
-            heavyImpact.prepare()
+            return
+        }
+
+        // 如果按在小黑球、树木或小溪以外的空草地，启动长按种树倒计时（0.45s）
+        let size = activeWorldSize()
+        let onDog = blackBallHitTest(at: worldPt)
+        let onTree = treeHitIndex(at: worldPt) != nil
+        let inStream = isInStream(worldPt, in: size, margin: 10)
+        if !onDog && !onTree && !inStream && playableBounds(in: size).contains(worldPt) {
+            pendingTreePlantWorldPoint = worldPt
+            longPressStartTime = CACurrentMediaTime()
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isPanningCamera {
+            let now = CACurrentMediaTime()
+            let mid = midpointOfActiveTouches()
+            let dx = mid.x - lastPanMidpoint.x
+            let dy = mid.y - lastPanMidpoint.y
+            let dt = max(0.004, now - lastPanTimestamp)
+
+            cameraOffset = clampedCameraOffset(CGPoint(x: cameraOffset.x - dx, y: cameraOffset.y - dy))
+            cameraVelocity = CGPoint(x: -dx / CGFloat(dt), y: -dy / CGFloat(dt))
+            lastPanMidpoint = mid
+            lastPanTimestamp = now
+            return
+        }
+
         guard let touch = touches.first, ObjectIdentifier(touch) == activeTouchID else { return }
-        let pt = touch.location(in: self)
-        let stepDist = hypot(pt.x - lastTouchPoint.x, pt.y - lastTouchPoint.y)
-        let totalDist = hypot(pt.x - touchStartPoint.x, pt.y - touchStartPoint.y)
-        touchCurrentPoint = pt
-        lastTouchPoint = pt
+        let screenPt = touch.location(in: self)
+        let worldPt = screenToWorld(screenPt)
+        let stepDist = hypot(screenPt.x - lastTouchPoint.x, screenPt.y - lastTouchPoint.y)
+        let totalDist = hypot(screenPt.x - touchStartPoint.x, screenPt.y - touchStartPoint.y)
+        touchCurrentPoint = screenPt
+        lastTouchPoint = screenPt
 
         if totalDist > 10 {
             didMoveSignificantly = true
+            pendingTreePlantWorldPoint = nil
         }
 
         // 1. 已经拎起小羊 -> 跟随手指拖走
         if let grabbed = grabbedSheep {
-            let area = playableBounds(in: bounds.size)
+            let area = playableBounds(in: activeWorldSize())
             grabbed.pos = CGPoint(
-                x: min(max(pt.x, area.minX), area.maxX),
-                y: min(max(pt.y, area.minY), area.maxY)
+                x: min(max(worldPt.x, area.minX), area.maxX),
+                y: min(max(worldPt.y, area.minY), area.maxY)
             )
             grabbed.jumpHeight = 22.0
             return
@@ -984,11 +1602,10 @@ final class SheepPastureStageView: UIView {
 
         // 2. 在小羊附近来回轻搓抚摸 vs 拖出范围拎起小羊
         if let target = pettingSheep {
-            let distFromSheep = hypot(pt.x - target.pos.x, pt.y - target.pos.y)
+            let distFromSheep = hypot(worldPt.x - target.pos.x, worldPt.y - target.pos.y)
             let holdTime = CACurrentMediaTime() - touchStartTime
 
             if distFromSheep > 44 && holdTime > 0.16 {
-                // 拖离原位 -> 拎起小羊！
                 grabbedSheep = target
                 pettingSheep = nil
                 target.state = .grabbed
@@ -1001,7 +1618,6 @@ final class SheepPastureStageView: UIView {
                 return
             }
 
-            // 在小羊身上小幅度来回抚摸（温柔顺毛！）
             petAccumulatedDistance += stepDist
             if petAccumulatedDistance > 26 && target.petCooldown <= 0 {
                 petAccumulatedDistance = 0
@@ -1017,55 +1633,96 @@ final class SheepPastureStageView: UIView {
                     spawnParticle(.heart, at: CGPoint(x: target.pos.x, y: target.pos.y - 22 * target.baseScale), count: 2)
                 }
             }
-        } else if isInStream(pt, in: bounds.size, margin: 4) && stepDist > 12 {
-            // 手指划过小溪 -> 漾起清澈水波与水花
+        } else if isInStream(worldPt, in: activeWorldSize(), margin: 4) && stepDist > 12 {
             if Int(elapsedTime * 20) % 2 == 0 {
-                spawnParticle(.ripple, at: pt, count: 1)
-                spawnParticle(.waterSplash, at: pt, count: 2)
+                spawnParticle(.ripple, at: worldPt, count: 1)
+                spawnParticle(.waterSplash, at: worldPt, count: 2)
             }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first, ObjectIdentifier(touch) == activeTouchID else { return }
-        let pt = touch.location(in: self)
-        defer { resetTouchState() }
+        activeTouches.subtract(touches)
 
-        // 1. 放下被拎起的小羊
-        if let grabbed = grabbedSheep {
-            releaseGrabbedSheep(grabbed, at: pt)
+        if isPanningCamera {
+            if activeTouches.count < 2 {
+                isPanningCamera = false
+            }
+            if activeTouches.isEmpty {
+                resetTouchState()
+            }
             return
         }
 
-        // 2. 轻戳（Tap）判定
-        if !didMoveSignificantly {
-            handleTap(at: pt)
+        guard let touch = touches.first, ObjectIdentifier(touch) == activeTouchID else { return }
+        let worldPt = screenToWorld(touch.location(in: self))
+        let alreadyPlantedTree = didPlantTreeDuringHold
+        defer { resetTouchState() }
+
+        if let grabbed = grabbedSheep {
+            releaseGrabbedSheep(grabbed, at: worldPt)
+            return
+        }
+
+        if !didMoveSignificantly && !alreadyPlantedTree {
+            handleTap(at: worldPt)
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
         if let grabbed = grabbedSheep {
             releaseGrabbedSheep(grabbed, at: grabbed.pos)
         }
+        isPanningCamera = false
         resetTouchState()
+    }
+
+    private func midpointOfActiveTouches() -> CGPoint {
+        guard !activeTouches.isEmpty else { return .zero }
+        var sx: CGFloat = 0
+        var sy: CGFloat = 0
+        for t in activeTouches {
+            let p = t.location(in: self)
+            sx += p.x
+            sy += p.y
+        }
+        let c = CGFloat(activeTouches.count)
+        return CGPoint(x: sx / c, y: sy / c)
+    }
+
+    private func cancelSingleTouchInteraction() {
+        if let grabbed = grabbedSheep {
+            releaseGrabbedSheep(grabbed, at: grabbed.pos)
+        }
+        activeTouchID = nil
+        grabbedSheep = nil
+        pettingSheep = nil
+        pendingTreePlantWorldPoint = nil
+        didPlantTreeDuringHold = false
+        didMoveSignificantly = false
+        petAccumulatedDistance = 0
     }
 
     private func resetTouchState() {
         activeTouchID = nil
         grabbedSheep = nil
         pettingSheep = nil
+        pendingTreePlantWorldPoint = nil
+        didPlantTreeDuringHold = false
         didMoveSignificantly = false
         petAccumulatedDistance = 0
     }
 
     private func releaseGrabbedSheep(_ sheep: SheepAgent, at pt: CGPoint) {
+        let size = activeWorldSize()
         sheep.jumpVel = 40
         sheep.squashX = 1.20
         sheep.squashY = 0.82
         lightImpact.impactOccurred()
 
         // 扔进小溪 -> 扑通开始洗澡！
-        if isInStream(sheep.pos, in: bounds.size, margin: 6) {
+        if isInStream(sheep.pos, in: size, margin: 6) {
             sheep.state = .bathing
             sheep.stateTimer = 0
             sheep.stateDuration = 6.5
@@ -1089,29 +1746,109 @@ final class SheepPastureStageView: UIView {
         sheep.state = .wandering
         sheep.stateTimer = 0
         sheep.stateDuration = 3.5
-        sheep.targetPos = randomLandPoint(in: bounds.size)
+        sheep.targetPos = randomLandPoint(in: size)
+    }
+
+    private func blackBallHitTest(at worldPt: CGPoint) -> Bool {
+        guard let dog = blackBallDog else { return false }
+        let visualCenter = CGPoint(x: dog.pos.x, y: dog.pos.y - dog.jumpHeight)
+        return hypot(worldPt.x - visualCenter.x, worldPt.y - visualCenter.y) <= dog.baseRadius + 14
+    }
+
+    private func treeHitIndex(at worldPt: CGPoint) -> Int? {
+        let size = activeWorldSize()
+        for i in trees.indices.reversed() {
+            let treeCenter = CGPoint(x: size.width * trees[i].normalizedPos.x, y: size.height * trees[i].normalizedPos.y)
+            if hypot(worldPt.x - treeCenter.x, worldPt.y - treeCenter.y) <= trees[i].radius + 14 {
+                return i
+            }
+        }
+        return nil
+    }
+
+    private func plantTree(at worldPt: CGPoint) {
+        let size = activeWorldSize()
+        guard size.width > 10, size.height > 10 else { return }
+        let isSakura = Int.random(in: 0..<4) == 0
+        let radius = CGFloat.random(in: 20...27)
+        let norm = CGPoint(
+            x: min(max(worldPt.x / size.width, 0.05), 0.95),
+            y: min(max(worldPt.y / size.height, 0.06), 0.94)
+        )
+        let newTree = PastureTree(
+            id: UUID(),
+            normalizedPos: norm,
+            radius: radius,
+            isSakura: isSakura,
+            swayAngle: 0,
+            swayVel: 5.5,
+            growProgress: 0.05
+        )
+        trees.append(newTree)
+        if trees.count > 28 {
+            trees.removeFirst()
+        }
+        mediumImpact.impactOccurred()
+        spawnParticle(isSakura ? .sakuraPetal : .leaf, at: worldPt, count: 12)
+        spawnParticle(.dust, at: worldPt, count: 5)
+        persistPastureProps()
     }
 
     private func handleTap(at pt: CGPoint) {
+        let size = activeWorldSize()
+
+        // 0. 点中小黑球牧羊犬 -> 炫彩星环庆祝并触发跳转网易云播放音乐！
+        if blackBallHitTest(at: pt), let dog = blackBallDog {
+            mediumImpact.impactOccurred()
+            dog.mood = .celebrating
+            dog.shape = .circle
+            dog.moodTimer = 0
+            dog.moodDuration = 2.6
+            dog.jumpVel = 155
+            dog.squashX = 0.84
+            dog.squashY = 1.20
+            dog.rainbowArcProgress = 0.04
+            spawnParticle(.star, at: CGPoint(x: dog.pos.x, y: dog.pos.y - 22), count: 8)
+            spawnParticle(.shockwave, at: dog.pos, count: 1)
+            onBlackBallTap?()
+            return
+        }
+
         // 1. 戳中某只小羊！
         if let sheep = sheepHitTest(at: pt) {
             pokeSheep(sheep, tapPoint: pt)
             return
         }
 
-        // 2. 轻点某棵树（摇晃树冠 + 掉落樱花瓣/嫩叶）
-        for i in trees.indices {
-            let treeCenter = CGPoint(x: bounds.width * trees[i].normalizedPos.x, y: bounds.height * trees[i].normalizedPos.y)
-            if hypot(pt.x - treeCenter.x, pt.y - treeCenter.y) <= trees[i].radius + 14 {
-                trees[i].swayVel += (pt.x < treeCenter.x ? 1.0 : -1.0) * 5.8
+        // 2. 轻点某棵树：摇晃掉叶；连续点满 5 下删除这棵树！
+        if let i = treeHitIndex(at: pt) {
+            let treeCenter = CGPoint(x: size.width * trees[i].normalizedPos.x, y: size.height * trees[i].normalizedPos.y)
+            let now = CACurrentMediaTime()
+            if now - trees[i].lastTapTime > 4.0 {
+                trees[i].tapCount = 1
+            } else {
+                trees[i].tapCount += 1
+            }
+            trees[i].lastTapTime = now
+
+            if trees[i].tapCount >= 5 {
+                let wasSakura = trees[i].isSakura
+                trees.remove(at: i)
+                heavyImpact.impactOccurred()
+                spawnParticle(wasSakura ? .sakuraPetal : .leaf, at: treeCenter, count: 18)
+                spawnParticle(.dust, at: treeCenter, count: 8)
+                spawnParticle(.shockwave, at: treeCenter, count: 1)
+                persistPastureProps()
+            } else {
+                trees[i].swayVel += (pt.x < treeCenter.x ? 1.0 : -1.0) * (5.8 + CGFloat(trees[i].tapCount) * 1.4)
                 lightImpact.impactOccurred()
                 spawnParticle(trees[i].isSakura ? .sakuraPetal : .leaf, at: treeCenter, count: 10)
-                return
             }
+            return
         }
 
         // 3. 轻点小溪水面 -> 激起水波与水花，吸引附近一只小羊来洗澡
-        if isInStream(pt, in: bounds.size, margin: 6) {
+        if isInStream(pt, in: size, margin: 6) {
             lightImpact.impactOccurred()
             spawnParticle(.ripple, at: pt, count: 1)
             spawnParticle(.waterSplash, at: pt, count: 7)
@@ -1127,15 +1864,16 @@ final class SheepPastureStageView: UIView {
         }
 
         // 4. 轻点草坪空地 -> 长出一丛鲜嫩青草，召唤附近小羊跑来抢吃！
-        let area = playableBounds(in: bounds.size)
+        let area = playableBounds(in: size)
         if area.contains(pt) {
             lightImpact.impactOccurred()
             let tuft = GrassTuft(pos: pt, amount: 1.0, growProgress: 0.05)
             grassTufts.append(tuft)
-            if grassTufts.count > 10 {
+            if grassTufts.count > 16 {
                 grassTufts.removeFirst()
             }
             spawnParticle(.grassChip, at: pt, count: 4)
+            persistPastureProps()
 
             // 最多吸引附近 2 只空闲小羊屁颠屁颠跑过来吃草
             let nearby = sheepList
@@ -1205,7 +1943,7 @@ final class SheepPastureStageView: UIView {
 
     /// 让暴怒小羊先冲向戳它的位置（如果点得太贴近小羊，往屏幕前方/下方再冲出一段，冲撞感超强！）
     private func computeChargeTarget(from sheepPos: CGPoint, toward tapPoint: CGPoint) -> CGPoint {
-        let area = playableBounds(in: bounds.size)
+        let area = playableBounds(in: activeWorldSize())
         var dx = tapPoint.x - sheepPos.x
         var dy = tapPoint.y - sheepPos.y
         var dist = hypot(dx, dy)
@@ -1634,6 +2372,7 @@ final class SheepPastureStageView: UIView {
     // MARK: - 实时动态层绘制（60Hz）
     override func draw(_ rect: CGRect) {
         guard let cg = UIGraphicsGetCurrentContext() else { return }
+        let size = activeWorldSize()
 
         cg.saveGState()
         // 愤怒冲撞时的微小屏幕震动
@@ -1643,9 +2382,13 @@ final class SheepPastureStageView: UIView {
             cg.translateBy(x: sx, y: sy)
         }
 
-        // 1. 静态微缩牧场底图
+        // === 世界坐标系渲染（应用双指平移视角偏移）===
+        cg.saveGState()
+        cg.translateBy(x: -cameraOffset.x, y: -cameraOffset.y)
+
+        // 1. 静态微缩牧场大世界底图
         if let terrainCache {
-            terrainCache.draw(in: bounds)
+            terrainCache.draw(in: CGRect(origin: .zero, size: size))
         }
 
         // 2. 流动的小溪动态水波高光
@@ -1657,36 +2400,53 @@ final class SheepPastureStageView: UIView {
         // 4. 地面层粒子（水波涟漪、冲击波、脚下尘土）
         drawParticles(in: cg, foreground: false)
 
-        // 5. 按 Y 坐标从远到近绘制 9 只自主小羊
+        // 5. 按 Y 坐标从远到近绘制 9 只自主小羊 & 小黑球牧羊犬
         let sortedSheep = sheepList.sorted { $0.pos.y < $1.pos.y }
+        var didDrawBlackBall = false
         for sheep in sortedSheep {
+            if let dog = blackBallDog, !didDrawBlackBall && dog.pos.y < sheep.pos.y {
+                BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, in: cg)
+                didDrawBlackBall = true
+            }
             drawSheep(sheep, in: cg)
         }
+        if let dog = blackBallDog, !didDrawBlackBall {
+            BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, in: cg)
+        }
 
-        // 6. 牧场四周立体黏土风绿树 & 粉红樱花树
+        // 6. 牧场立体黏土风绿树 & 粉红樱花树（支持雪天覆雪与 5 击删树计数气泡）
         drawTrees(in: cg)
 
-        // 7. 天空慢悠悠飘过的蓬松奶油白云与地面投影
+        // 7. 长按空地种树进度环
+        drawLongPressPlantIndicator(in: cg)
+
+        // 8. 天空慢悠悠飘过的蓬松白云与地面投影
         drawClouds(in: cg)
 
-        // 8. 前景情绪与特效粒子（Zzz、爱心、怒气、喷气、泡泡、水花、火花、星星、樱花瓣）
+        // 9. 前景情绪与特效粒子（Zzz、爱心、怒气、喷气、泡泡、水花、火花、星星、樱花瓣）
         drawParticles(in: cg, foreground: true)
+
+        cg.restoreGState()
+
+        // === 屏幕坐标系渲染（实时天气氛围层：夜色/星光/雾气/雨丝/雷电/飞雪）===
+        drawWeatherAtmosphere(in: cg)
 
         cg.restoreGState()
     }
 
     private func drawFlowingStreamHighlights(in cg: CGContext) {
+        let size = activeWorldSize()
         cg.saveGState()
         cg.setLineCap(.round)
-        let h = bounds.height
+        let h = size.height
         let flowSpeed: CGFloat = 34.0
         let phase = (elapsedTime * flowSpeed).truncatingRemainder(dividingBy: 56.0)
 
         for i in -1..<Int(h / 56.0) + 2 {
             let yStart = CGFloat(i) * 56.0 + phase
             let yEnd = yStart + 24.0
-            let x1 = streamCenterX(at: yStart, in: bounds.size) - 3
-            let x2 = streamCenterX(at: yEnd, in: bounds.size) - 3
+            let x1 = streamCenterX(at: yStart, in: size) - 3
+            let x2 = streamCenterX(at: yEnd, in: size) - 3
             cg.setStrokeColor(UIColor.white.withAlphaComponent(0.38).cgColor)
             cg.setLineWidth(2.0)
             cg.move(to: CGPoint(x: x1, y: yStart))
@@ -1695,8 +2455,8 @@ final class SheepPastureStageView: UIView {
 
             let y2Start = yStart + 26.0
             let y2End = y2Start + 15.0
-            let bx1 = streamCenterX(at: y2Start, in: bounds.size) + 5
-            let bx2 = streamCenterX(at: y2End, in: bounds.size) + 5
+            let bx1 = streamCenterX(at: y2Start, in: size) + 5
+            let bx2 = streamCenterX(at: y2End, in: size) + 5
             cg.setStrokeColor(UIColor.white.withAlphaComponent(0.26).cgColor)
             cg.setLineWidth(1.5)
             cg.move(to: CGPoint(x: bx1, y: y2Start))
@@ -1971,11 +2731,14 @@ final class SheepPastureStageView: UIView {
         }
     }
 
-    /// 绘制定点立体黏土风绿树 & 左下角粉红樱花树
+    /// 绘制定点立体黏土风绿树 & 粉红樱花树（支持生长弹跳、下雪覆顶、5连击删树进度提示）
     private func drawTrees(in cg: CGContext) {
+        let size = activeWorldSize()
+        let isSnowing = (weatherKind == .snow)
+
         for tree in trees {
-            let center = CGPoint(x: bounds.width * tree.normalizedPos.x, y: bounds.height * tree.normalizedPos.y)
-            let r = tree.radius
+            let center = CGPoint(x: size.width * tree.normalizedPos.x, y: size.height * tree.normalizedPos.y)
+            let r = tree.radius * max(0.08, tree.growProgress)
 
             // 地面暖暗投影
             cg.setFillColor(UIColor(red: 0.14, green: 0.26, blue: 0.08, alpha: 0.30).cgColor)
@@ -2015,14 +2778,79 @@ final class SheepPastureStageView: UIView {
                 cg.setFillColor(c.color.cgColor)
                 cg.fillEllipse(in: CGRect(x: c.dx - c.cr, y: c.dy - c.cr, width: c.cr * 2, height: c.cr * 2))
             }
+
+            // 下雪天在树冠顶部叠加一层柔和白雪
+            if isSnowing {
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.76).cgColor)
+                cg.fillEllipse(in: CGRect(x: -r * 0.46, y: -r * 0.68, width: r * 0.86, height: r * 0.46))
+                cg.fillEllipse(in: CGRect(x: -r * 0.04, y: -r * 0.54, width: r * 0.56, height: r * 0.34))
+            }
+
             cg.restoreGState()
+
+            // 点击 1~4 下时在树顶显示小巧删除进度胶囊（点满 5 下删除）
+            if tree.tapCount > 0 && tree.tapCount < 5 {
+                let badgeText = "\(tree.tapCount)/5" as NSString
+                let badgeRect = CGRect(x: center.x - 16, y: center.y - r - 22, width: 32, height: 16)
+                let pill = UIBezierPath(roundedRect: badgeRect, cornerRadius: 8)
+                cg.setFillColor(UIColor.black.withAlphaComponent(0.55).cgColor)
+                cg.addPath(pill.cgPath)
+                cg.fillPath()
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold),
+                    .foregroundColor: UIColor.white
+                ]
+                let textSize = badgeText.size(withAttributes: attrs)
+                badgeText.draw(
+                    at: CGPoint(x: badgeRect.midX - textSize.width * 0.5, y: badgeRect.midY - textSize.height * 0.5),
+                    withAttributes: attrs
+                )
+            }
         }
     }
 
-    /// 绘制慢悠悠飘过的 3D 奶油白云及地面投影
+    private func drawLongPressPlantIndicator(in cg: CGContext) {
+        guard let worldPt = pendingTreePlantWorldPoint, !didPlantTreeDuringHold else { return }
+        let held = CACurrentMediaTime() - longPressStartTime
+        guard held > 0.08 else { return }
+        let progress = CGFloat(min(1.0, (held - 0.08) / max(0.05, treePlantHoldDuration - 0.08)))
+        let radius: CGFloat = 20.0
+        cg.saveGState()
+        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.30).cgColor)
+        cg.setLineWidth(3.0)
+        cg.strokeEllipse(in: CGRect(x: worldPt.x - radius, y: worldPt.y - radius, width: radius * 2, height: radius * 2))
+
+        let arc = UIBezierPath(
+            arcCenter: worldPt,
+            radius: radius,
+            startAngle: -CGFloat.pi / 2,
+            endAngle: -CGFloat.pi / 2 + CGFloat.pi * 2 * progress,
+            clockwise: true
+        )
+        cg.setStrokeColor(UIColor(red: 0.45, green: 0.92, blue: 0.36, alpha: 0.95).cgColor)
+        cg.setLineWidth(3.4)
+        cg.setLineCap(.round)
+        cg.addPath(arc.cgPath)
+        cg.strokePath()
+        cg.restoreGState()
+    }
+
+    /// 绘制慢悠悠飘过的 3D 奶油白云及地面投影（按天气自动调整云色）
     private func drawClouds(in cg: CGContext) {
-        for cloud in clouds {
-            let cy = bounds.height * cloud.yRatio
+        let size = activeWorldSize()
+        let isStorm = (weatherKind == .rain || weatherKind == .thunderstorm)
+        let isNight = (weatherKind == .clearNight)
+        let cloudShadow = isStorm
+            ? UIColor(red: 0.52, green: 0.56, blue: 0.64, alpha: 0.85)
+            : (isNight ? UIColor(red: 0.25, green: 0.30, blue: 0.44, alpha: 0.62) : UIColor(red: 0.85, green: 0.84, blue: 0.92, alpha: 0.85))
+        let cloudMain = isStorm
+            ? UIColor(red: 0.72, green: 0.76, blue: 0.83, alpha: 0.92)
+            : (isNight ? UIColor(red: 0.42, green: 0.48, blue: 0.65, alpha: 0.68) : UIColor(red: 1.0, green: 0.99, blue: 0.98, alpha: 0.92))
+
+        let visibleCount = (weatherKind == .clearDay || weatherKind == .clearNight || weatherKind == .unknown) ? min(2, clouds.count) : clouds.count
+        for idx in 0..<visibleCount {
+            let cloud = clouds[idx]
+            let cy = size.height * cloud.yRatio
             let s = cloud.scale
 
             // 地面移动软云影
@@ -2033,7 +2861,7 @@ final class SheepPastureStageView: UIView {
             cg.fillEllipse(in: CGRect(x: -36, y: -14, width: 72, height: 28))
             cg.restoreGState()
 
-            // 蓬松奶油白云主体
+            // 蓬松白云主体
             cg.saveGState()
             cg.translateBy(x: cloud.x, y: cy)
             cg.scaleBy(x: s, y: s)
@@ -2045,16 +2873,108 @@ final class SheepPastureStageView: UIView {
                 (10, -2, 18),
                 (0, 6, 17)
             ]
-            // 底部淡紫灰暖影（还原参考图顶部白云）
-            cg.setFillColor(UIColor(red: 0.85, green: 0.84, blue: 0.92, alpha: 0.85).cgColor)
+            cg.setFillColor(cloudShadow.cgColor)
             for p in puffs {
                 cg.fillEllipse(in: CGRect(x: p.x - p.r, y: p.y - p.r + 3, width: p.r * 2, height: p.r * 2))
             }
-            cg.setFillColor(UIColor(red: 1.0, green: 0.99, blue: 0.98, alpha: 0.92).cgColor)
+            cg.setFillColor(cloudMain.cgColor)
             for p in puffs {
                 cg.fillEllipse(in: CGRect(x: p.x - p.r * 0.94, y: p.y - p.r * 0.94, width: p.r * 1.88, height: p.r * 1.88))
             }
             cg.restoreGState()
+        }
+    }
+
+    /// 实时同步今日天气的屏幕氛围渲染（夜空星点、多云、薄雾、雨丝、雷电、飘雪）
+    private func drawWeatherAtmosphere(in cg: CGContext) {
+        let w = bounds.width
+        let h = bounds.height
+
+        switch weatherKind {
+        case .clearDay, .unknown:
+            // 顶部极轻柔暖阳微光
+            let sunGlow = [
+                UIColor(red: 1.0, green: 0.96, blue: 0.76, alpha: 0.14).cgColor,
+                UIColor.clear.cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: sunGlow, locations: [0, 1]) {
+                cg.drawRadialGradient(
+                    grad,
+                    startCenter: CGPoint(x: w * 0.85, y: 40),
+                    startRadius: 10,
+                    endCenter: CGPoint(x: w * 0.85, y: 40),
+                    endRadius: w * 0.65,
+                    options: []
+                )
+            }
+
+        case .clearNight:
+            // 宁静月夜滤镜 + 顶部闪烁星点
+            cg.setFillColor(UIColor(red: 0.04, green: 0.08, blue: 0.22, alpha: 0.44).cgColor)
+            cg.fill(bounds)
+            for idx in 0..<26 {
+                let sx = CGFloat((idx * 137 + 29) % 1000) / 1000.0 * w
+                let sy = CGFloat((idx * 89 + 17) % 420) / 1000.0 * h
+                let twinkle = 0.35 + 0.65 * abs(sin(elapsedTime * 1.8 + CGFloat(idx)))
+                let r: CGFloat = idx % 4 == 0 ? 1.8 : 1.1
+                cg.setFillColor(UIColor.white.withAlphaComponent(twinkle * 0.85).cgColor)
+                cg.fillEllipse(in: CGRect(x: sx - r, y: sy - r, width: r * 2, height: r * 2))
+            }
+
+        case .cloudy:
+            cg.setFillColor(UIColor(red: 0.16, green: 0.22, blue: 0.30, alpha: 0.16).cgColor)
+            cg.fill(bounds)
+
+        case .fog:
+            cg.setFillColor(UIColor(red: 0.86, green: 0.90, blue: 0.92, alpha: 0.24).cgColor)
+            cg.fill(bounds)
+            for idx in 0..<4 {
+                let fy = h * (0.18 + CGFloat(idx) * 0.22)
+                let shift = sin(elapsedTime * 0.4 + CGFloat(idx) * 1.4) * 45
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+                cg.fillEllipse(in: CGRect(x: -60 + shift, y: fy - 42, width: w + 120, height: 84))
+            }
+
+        case .rain:
+            cg.setFillColor(UIColor(red: 0.08, green: 0.15, blue: 0.26, alpha: 0.24).cgColor)
+            cg.fill(bounds)
+            cg.saveGState()
+            cg.setStrokeColor(UIColor(red: 0.78, green: 0.90, blue: 1.0, alpha: 0.56).cgColor)
+            cg.setLineWidth(1.3)
+            cg.setLineCap(.round)
+            for d in weatherDrops {
+                cg.move(to: CGPoint(x: d.x, y: d.y))
+                cg.addLine(to: CGPoint(x: d.x + d.drift * 0.035, y: d.y + d.length))
+            }
+            cg.strokePath()
+            cg.restoreGState()
+
+        case .thunderstorm:
+            cg.setFillColor(UIColor(red: 0.06, green: 0.10, blue: 0.20, alpha: 0.38).cgColor)
+            cg.fill(bounds)
+            cg.saveGState()
+            cg.setStrokeColor(UIColor(red: 0.82, green: 0.92, blue: 1.0, alpha: 0.66).cgColor)
+            cg.setLineWidth(1.5)
+            cg.setLineCap(.round)
+            for d in weatherDrops {
+                cg.move(to: CGPoint(x: d.x, y: d.y))
+                cg.addLine(to: CGPoint(x: d.x + d.drift * 0.04, y: d.y + d.length))
+            }
+            cg.strokePath()
+            cg.restoreGState()
+            if lightningAlpha > 0.02 {
+                cg.setFillColor(UIColor.white.withAlphaComponent(lightningAlpha).cgColor)
+                cg.fill(bounds)
+            }
+
+        case .snow:
+            cg.setFillColor(UIColor(red: 0.84, green: 0.92, blue: 0.98, alpha: 0.16).cgColor)
+            cg.fill(bounds)
+            for d in weatherDrops {
+                let r = d.length * 0.5
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.84).cgColor)
+                cg.fillEllipse(in: CGRect(x: d.x - r, y: d.y - r, width: r * 2, height: r * 2))
+            }
         }
     }
 

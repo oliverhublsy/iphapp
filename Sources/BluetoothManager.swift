@@ -128,6 +128,47 @@ final class BluetoothManager: NSObject, ObservableObject {
         persistSavedPackets()
     }
 
+    func updateSavedPacket(id: UUID, name: String, payload: String, isHex: Bool) {
+        let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPayload.isEmpty,
+              let idx = savedPackets.firstIndex(where: { $0.id == id }) else { return }
+        savedPackets[idx].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedPackets[idx].payload = trimmedPayload
+        savedPackets[idx].isHex = isHex
+        persistSavedPackets()
+    }
+
+    func applyBackup(
+        savedPackets importedPackets: [SavedBLEPacket],
+        scheduledPacketIDs importedScheduledIDs: [UUID],
+        scheduledIntervalMs importedIntervalMs: Int?,
+        scheduledLoopEnabled importedLoop: Bool?,
+        merge: Bool
+    ) {
+        if merge {
+            let existingIDs = Set(savedPackets.map(\.id))
+            let newPackets = importedPackets.filter { !existingIDs.contains($0.id) }
+            savedPackets.append(contentsOf: newPackets)
+            for id in importedScheduledIDs where !scheduledPacketIDs.contains(id) {
+                if savedPackets.contains(where: { $0.id == id }) {
+                    scheduledPacketIDs.append(id)
+                }
+            }
+        } else {
+            savedPackets = importedPackets
+            let validIDs = Set(savedPackets.map(\.id))
+            scheduledPacketIDs = importedScheduledIDs.filter { validIDs.contains($0) }
+        }
+        if let importedIntervalMs, importedIntervalMs >= 50 {
+            scheduledIntervalMs = importedIntervalMs
+        }
+        if let importedLoop {
+            scheduledLoopEnabled = importedLoop
+        }
+        persistSavedPackets()
+        persistScheduledPacketIDs()
+    }
+
     func deleteSavedPacket(_ packet: SavedBLEPacket) {
         savedPackets.removeAll { $0.id == packet.id }
         scheduledPacketIDs.removeAll { $0 == packet.id }

@@ -22,6 +22,7 @@ struct BluetoothRootView: View {
     @ObservedObject var manager: BluetoothManager
     @State private var searchText = ""
     @State private var showServices = false
+    @State private var showPacketsManager = false
 
     var body: some View {
         NavigationStack {
@@ -30,13 +31,35 @@ struct BluetoothRootView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        if manager.isScanning {
-                            ProgressView()
-                                .tint(BLEPalette.accentBlue)
+                        Button {
+                            dismissSystemKeyboard()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showPacketsManager = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "tray.full.fill")
+                                    .font(.subheadline)
+                                Text("数据包")
+                                    .font(.subheadline.weight(.medium))
+                                if !manager.savedPackets.isEmpty {
+                                    Text("\(manager.savedPackets.count)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(BLEPalette.accentBlue.opacity(0.25))
+                                        .foregroundStyle(BLEPalette.accentBlue)
+                                        .clipShape(Capsule())
+                                }
+                            }
                         }
                     }
 
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if manager.isScanning {
+                            ProgressView()
+                                .tint(BLEPalette.accentBlue)
+                        }
+
                         Button {
                             dismissSystemKeyboard()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -57,6 +80,9 @@ struct BluetoothRootView: View {
                                 .fontWeight(.semibold)
                         }
                     }
+                }
+                .sheet(isPresented: $showPacketsManager) {
+                    SavedPacketsManagerSheet(manager: manager)
                 }
                 .navigationDestination(isPresented: $showServices) {
                     BluetoothServicesView(manager: manager) {
@@ -388,6 +414,12 @@ struct BluetoothServicesView: View {
                     .padding(.vertical, 14)
                     .background(BLEPalette.sectionCard)
 
+                    // 若有后台跨通道定时发送任务正在运行，顶部展示状态条与快捷停止入口
+                    if manager.isScheduledSending {
+                        ActiveScheduledSendBanner(manager: manager)
+                            .padding(.horizontal, 14)
+                    }
+
                     // Services 列表分组块
                     if manager.services.isEmpty {
                         HStack(spacing: 10) {
@@ -562,6 +594,11 @@ struct CharacteristicDetailView: View {
 
             ScrollView {
                 VStack(spacing: 12) {
+                    // 当在其他通道（如 FFF1）开启了定时发送、切到当前通道（如 FFF2）查看接收数据时，保持持续运行并展示状态条
+                    if manager.isScheduledSending && !isThisCharacteristicScheduled {
+                        ActiveScheduledSendBanner(manager: manager)
+                    }
+
                     // 特征值基本信息 + 读取/监听按钮
                     VStack(alignment: .leading, spacing: 10) {
                         Text("UUID: \(characteristic.uuid.uuidString)")
@@ -694,11 +731,8 @@ struct CharacteristicDetailView: View {
         .onAppear {
             syncScheduleControlsFromManager()
         }
-        .onDisappear {
-            if isThisCharacteristicScheduled {
-                manager.stopScheduledSending(reason: "离开特征值页面，定时发送已停止")
-            }
-        }
+        // 注意：离开当前通道（如从 FFF1 切换到 FFF2 查看接收数据）不停止定时发送，
+        // 仅在手动点击停止或蓝牙断开连接时才停止定时发送任务。
         .sheet(isPresented: $showAddPacketSheet) {
             AddSavedPacketSheet(
                 initialPayload: inputText,
