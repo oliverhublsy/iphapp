@@ -3,17 +3,14 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// 首页：
-/// - 底层全屏背景：俯视微缩黏土风自主意识小羊牧场 + 小黑球牧羊犬（实时同步今日天气、双指拖动视角、轻点种草、长按种树、点树5下删除、点小黑球放彩带并跳转网易云听歌）
-/// - 右上角：今日实时天气温度（°C）
+/// - 底层全屏背景：俯视微缩黏土风自主意识小羊牧场 + 小黑球牧羊犬（实时同步今日天气、双指调俯角/旋转、轻点种草、长按种树、点树5下删除、点小黑球放彩带并跳转网易云听歌）
+/// - 右上角：星期几（一~七）+ 今日实时天气温度（°C）
 /// - 左侧边缘右滑：隐藏式侧边栏，提供全量配置/蓝牙数据包/足迹轨迹/牧场布局的导出与导入备份
-/// - 最底下一行：居中 7 天循环倒计时（不阻挡牧场触摸互动）
 struct HomeView: View {
     @ObservedObject var weatherManager: WeatherManager
     @ObservedObject var bluetoothManager: BluetoothManager
     @ObservedObject var trackManager: TrackManager
 
-    private let sevenDaysSeconds = 7 * 24 * 60 * 60
-    @AppStorage("seven_day_origin_timestamp") private var originTimestamp: Double = 0
     @State private var now = Date()
     @State private var showOpenFailedAlert = false
 
@@ -33,22 +30,20 @@ struct HomeView: View {
     @State private var importMergeMode = true
     @State private var backupMessage: (text: String, isError: Bool)? = nil
 
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
-    private var remainingSeconds: Int {
-        guard originTimestamp > 0 else { return sevenDaysSeconds }
-        let elapsed = max(0, Int(now.timeIntervalSince1970 - originTimestamp))
-        let mod = elapsed % sevenDaysSeconds
-        return mod == 0 ? sevenDaysSeconds : (sevenDaysSeconds - mod)
-    }
-
-    private var countdownText: String {
-        let total = remainingSeconds
-        let days = total / 86_400
-        let hours = (total % 86_400) / 3_600
-        let minutes = (total % 3_600) / 60
-        let seconds = total % 60
-        return String(format: "%d天 %02d:%02d:%02d", days, hours, minutes, seconds)
+    /// 用「一二三四五六七」单字表示星期几（周日对应「七」）
+    private var weekdaySingleChar: String {
+        let weekday = Calendar.current.component(.weekday, from: now)
+        switch weekday {
+        case 2: return "一"
+        case 3: return "二"
+        case 4: return "三"
+        case 5: return "四"
+        case 6: return "五"
+        case 7: return "六"
+        default: return "七"
+        }
     }
 
     private var weatherSymbolName: String {
@@ -66,12 +61,16 @@ struct HomeView: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            // 1. 顶部右上角今日温度 + 底部 7 天倒计时（完全不拦截牧场触摸）
+            // 1. 顶部右上角：星期几（一~七）+ 今日温度（完全不拦截牧场触摸）
             VStack(spacing: 0) {
                 HStack {
                     Spacer()
-                    if let tempText = weatherManager.snapshot?.formattedTemperature {
-                        HStack(spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(weekdaySingleChar)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+
+                        if let tempText = weatherManager.snapshot?.formattedTemperature {
                             Image(systemName: weatherSymbolName)
                                 .font(.system(size: 13, weight: .semibold))
                                 .symbolRenderingMode(.multicolor)
@@ -80,33 +79,22 @@ struct HomeView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.white)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.36))
-                        .overlay {
-                            Capsule()
-                                .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
-                        }
-                        .clipShape(Capsule())
-                        .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.36))
+                    .overlay {
+                        Capsule()
+                            .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
+                    }
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
                 .allowsHitTesting(false)
 
                 Spacer()
-
-                Text("倒计时 \(countdownText)")
-                    .font(.footnote.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.white.opacity(0.88))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(Capsule())
-                    .allowsHitTesting(false)
-                    .padding(.bottom, 14)
             }
 
             // 2. 彩带礼花动效层（不阻挡任何点击）
@@ -188,9 +176,6 @@ struct HomeView: View {
             .ignoresSafeArea()
         }
         .onAppear {
-            if originTimestamp <= 0 {
-                originTimestamp = Date().timeIntervalSince1970
-            }
             now = Date()
             weatherManager.fetchOnceOnLaunch()
         }
