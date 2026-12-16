@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.29",
+          "buildVersion": "29",
+          "date": "2026-12-16T07:06:42Z",
+          "localizedDescription": "Use GPS coordinates with AMap reverse geocoding to fetch local district AMap weather every hour",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-29/HelloiPhone.ipa",
+          "size": 915133,
+          "sha256": "011d4340b5b5ec8c86e92773b2602549ecacf3f53741188d6728145add53011f",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.28",
           "buildVersion": "28",
           "date": "2026-12-16T06:58:19Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-20/HelloiPhone.ipa",
           "size": 566369,
           "sha256": "d2499b278f729800db2823b33d6c6bc9c93a5d8caf011418923170c4d49b0cc0",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.19",
-          "buildVersion": "19",
-          "date": "2026-12-14T14:20:54Z",
-          "localizedDescription": "Switch default macOS runner to macos-26-intel and speed up XcodeGen install",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-19/HelloiPhone.ipa",
-          "size": 592532,
-          "sha256": "a6b07d5b423073e48c6cca20b3f1cd2e5874c6b1724dd4cfee2953088c0c7839",
           "minOSVersion": "17.0"
         }
       ],
