@@ -1,6 +1,7 @@
 import Foundation
 import CoreLocation
 import SwiftUI
+import UIKit
 
 /// 天气视觉类别
 enum WeatherKind: String, Codable, Equatable {
@@ -13,7 +14,7 @@ enum WeatherKind: String, Codable, Equatable {
     case thunderstorm
     case unknown
 
-    /// 将 WMO 标准天气码映射为视觉类别
+    /// 将 WMO 标准天气码映射为视觉类别（兼容历史调用）
     static func from(wmoCode: Int, isDay: Bool) -> WeatherKind {
         switch wmoCode {
         case 0, 1:
@@ -32,6 +33,29 @@ enum WeatherKind: String, Codable, Equatable {
             return isDay ? .clearDay : .clearNight
         }
     }
+
+    /// 将高德天气中文描述映射为牧场视觉类别
+    static func from(amapWeather text: String, isDay: Bool) -> WeatherKind {
+        if text.contains("雷") {
+            return .thunderstorm
+        }
+        if text.contains("雪") || text.contains("冰雹") || text.contains("冻") {
+            return .snow
+        }
+        if text.contains("雨") {
+            return .rain
+        }
+        if text.contains("雾") || text.contains("霾") || text.contains("沙") || text.contains("尘") {
+            return .fog
+        }
+        if text.contains("云") || text.contains("阴") {
+            return .cloudy
+        }
+        if text.contains("晴") {
+            return isDay ? .clearDay : .clearNight
+        }
+        return isDay ? .clearDay : .clearNight
+    }
 }
 
 /// 缓存的天气快照
@@ -45,83 +69,110 @@ struct WeatherSnapshot: Codable, Equatable {
     }
 }
 
-/// 仅在每次打开 App 时读取一次定位并拉取当前天气的轻量管理器（不持续占用 GPS）
+/// 通过高德天气 API 定时（每 1 小时）刷新今日天气的轻量管理器
 final class WeatherManager: NSObject, ObservableObject {
     @Published var snapshot: WeatherSnapshot?
 
-    private let locationManager = CLLocationManager()
+    private let amapWeatherURLString = "https://restapi.amap.com/v3/weather/weatherInfo?key=50edbbca1bd86b9289d7401d7589001d&city=330106&extensions=all"
     private let cacheKey = "xiaoo_cached_weather_v1"
+    private let refreshInterval: TimeInterval = 3600 // 每间隔 1 小时刷新一次
 
-    /// 保证本次 App 启动只读取一次定位与天气
-    private var hasRequestedThisLaunch = false
-    private var hasFetchedFreshWeatherThisLaunch = false
-    private var isWaitingForAuthorization = false
+    private var hasStartedScheduler = false
+    private var isFetching = false
+    private var lastFetchAt: Date = .distantPast
+    private var refreshTimer: Timer?
+    private var foregroundObserver: NSObjectProtocol?
 
     override init() {
         super.init()
-        locationManager.delegate = self
-        locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
         loadCachedSnapshot()
-    }
-
-    /// 每次打开软件调用一次：申请权限并执行单次定位（requestLocation 拿完即停）
-    func fetchOnceOnLaunch() {
-        guard !hasRequestedThisLaunch else { return }
-        hasRequestedThisLaunch = true
-
-        switch locationManager.authorizationStatus {
-        case .notDetermined:
-            isWaitingForAuthorization = true
-            locationManager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse, .authorizedAlways:
-            locationManager.requestLocation()
-        case .denied, .restricted:
-            break
-        @unknown default:
-            break
+        if let cached = snapshot {
+            lastFetchAt = cached.updatedAt
+        }
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshIfIntervalElapsed()
         }
     }
 
-    /// 复用地图已获取的定位坐标，确保本次启动必拉一次实时天气（避免两个定位器竞态）
-    func fetchWeatherOnceIfNeeded(using location: CLLocation) {
-        guard !hasFetchedFreshWeatherThisLaunch else { return }
-        hasFetchedFreshWeatherThisLaunch = true
-        fetchWeather(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+    deinit {
+        refreshTimer?.invalidate()
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
     }
 
-    private func fetchWeather(latitude: Double, longitude: Double) {
-        hasFetchedFreshWeatherThisLaunch = true
-        let urlString = String(
-            format: "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&timezone=auto",
-            latitude,
-            longitude
-        )
-        guard let url = URL(string: urlString) else { return }
+    /// 启动时调用：立即拉取一次高德天气，并开启每小时自动刷新定时器
+    func fetchOnceOnLaunch() {
+        guard !hasStartedScheduler else {
+            refreshIfIntervalElapsed()
+            return
+        }
+        hasStartedScheduler = true
+        fetchWeatherFromAmap()
+        startHourlyTimer()
+    }
 
-        Task {
+    /// 兼容旧调用入口（高德 API 已指定城市，不再依赖 GPS 坐标，仅按 1 小时间隔检查刷新）
+    func fetchWeatherOnceIfNeeded(using location: CLLocation) {
+        refreshIfIntervalElapsed()
+    }
+
+    private func startHourlyTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
+            self?.fetchWeatherFromAmap()
+        }
+    }
+
+    private func refreshIfIntervalElapsed() {
+        if Date().timeIntervalSince(lastFetchAt) >= refreshInterval || snapshot == nil {
+            fetchWeatherFromAmap()
+        }
+    }
+
+    func fetchWeatherFromAmap() {
+        guard !isFetching, let url = URL(string: amapWeatherURLString) else { return }
+        isFetching = true
+
+        Task { @MainActor in
+            defer { self.isFetching = false }
             do {
                 let (data, response) = try await URLSession.shared.data(from: url)
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                     return
                 }
-                let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-                let kind = WeatherKind.from(
-                    wmoCode: decoded.current.weather_code,
-                    isDay: decoded.current.is_day == 1
-                )
-                let fresh = WeatherSnapshot(
-                    temperatureCelsius: decoded.current.temperature_2m,
-                    kind: kind,
-                    updatedAt: Date()
-                )
-                await MainActor.run {
-                    withAnimation(.easeOut(duration: 0.35)) {
-                        self.snapshot = fresh
-                    }
-                    self.saveCachedSnapshot(fresh)
+                let decoded = try JSONDecoder().decode(AmapWeatherResponse.self, from: data)
+                guard decoded.status == "1",
+                      let today = decoded.forecasts?.first?.casts.first else {
+                    return
                 }
+
+                let hour = Calendar.current.component(.hour, from: Date())
+                let isDay = (hour >= 6 && hour < 18)
+                let weatherText = isDay ? today.dayweather : today.nightweather
+                let rawTemp = isDay
+                    ? (today.daytemp_float ?? today.daytemp)
+                    : (today.nighttemp_float ?? today.nighttemp)
+                let tempValue = Double(rawTemp) ?? Double(today.daytemp) ?? 0.0
+
+                let kind = WeatherKind.from(amapWeather: weatherText, isDay: isDay)
+                let now = Date()
+                let fresh = WeatherSnapshot(
+                    temperatureCelsius: tempValue,
+                    kind: kind,
+                    updatedAt: now
+                )
+                self.lastFetchAt = now
+                withAnimation(.easeOut(duration: 0.35)) {
+                    self.snapshot = fresh
+                }
+                self.saveCachedSnapshot(fresh)
             } catch {
-                // 网络失败时静默保留上次缓存或默认卡片背景，不影响主按钮使用
+                // 网络失败时静默保留上次缓存，等待下次 1 小时间隔重试
             }
         }
     }
@@ -141,37 +192,26 @@ final class WeatherManager: NSObject, ObservableObject {
     }
 }
 
-// MARK: - CLLocationManagerDelegate
-extension WeatherManager: CLLocationManagerDelegate {
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        guard isWaitingForAuthorization else { return }
-        switch manager.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways:
-            isWaitingForAuthorization = false
-            manager.requestLocation()
-        case .denied, .restricted:
-            isWaitingForAuthorization = false
-        default:
-            break
-        }
+// MARK: - 高德天气预报 API（extensions=all）响应模型
+private struct AmapWeatherResponse: Decodable {
+    struct Forecast: Decodable {
+        let city: String?
+        let adcode: String?
+        let reporttime: String?
+        let casts: [Cast]
     }
 
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last else { return }
-        fetchWeather(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
+    struct Cast: Decodable {
+        let date: String
+        let week: String
+        let dayweather: String
+        let nightweather: String
+        let daytemp: String
+        let nighttemp: String
+        let daytemp_float: String?
+        let nighttemp_float: String?
     }
 
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // 单次定位偶发失败时保持默认样式或缓存，不弹窗打扰用户
-    }
-}
-
-// MARK: - Open-Meteo 响应模型
-private struct OpenMeteoResponse: Decodable {
-    struct Current: Decodable {
-        let temperature_2m: Double
-        let weather_code: Int
-        let is_day: Int
-    }
-    let current: Current
+    let status: String
+    let forecasts: [Forecast]?
 }
