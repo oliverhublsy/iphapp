@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.28",
+          "buildVersion": "28",
+          "date": "2026-12-16T06:58:19Z",
+          "localizedDescription": "Switch weather source to AMap weather API with 1-hour auto refresh",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-28/HelloiPhone.ipa",
+          "size": 902046,
+          "sha256": "2e897626548a2b973dd27a5f6701555a0a4f0db982384ba693e9cf3b449a6711",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.27",
           "buildVersion": "27",
           "date": "2026-12-15T03:27:03Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-19/HelloiPhone.ipa",
           "size": 592532,
           "sha256": "a6b07d5b423073e48c6cca20b3f1cd2e5874c6b1724dd4cfee2953088c0c7839",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.18",
-          "buildVersion": "18",
-          "date": "2026-12-14T14:14:48Z",
-          "localizedDescription": "Add Track tab with map background and Apple Watch launcher on Home",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-18/HelloiPhone.ipa",
-          "size": 592540,
-          "sha256": "774c03f47cd0a91bd4824919871132d7d138a2a2d9019a7c9f12c590b256191c",
           "minOSVersion": "17.0"
         }
       ],
