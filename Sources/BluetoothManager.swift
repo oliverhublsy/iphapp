@@ -41,18 +41,39 @@ struct BLELogEntry: Identifiable {
     let text: String
 }
 
-/// 常用发送数据包模型（持久化保存）
+/// 常用发送数据包模型（持久化保存，支持自动附加 CRC/Checksum）
 struct SavedBLEPacket: Identifiable, Codable, Equatable {
     let id: UUID
     var name: String
     var payload: String
     var isHex: Bool
+    var checksumMode: BLEChecksumMode
 
-    init(id: UUID = UUID(), name: String, payload: String, isHex: Bool) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        payload: String,
+        isHex: Bool,
+        checksumMode: BLEChecksumMode = .none
+    ) {
         self.id = id
         self.name = name
         self.payload = payload
         self.isHex = isHex
+        self.checksumMode = checksumMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, payload, isHex, checksumMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        payload = try c.decode(String.self, forKey: .payload)
+        isHex = try c.decode(Bool.self, forKey: .isHex)
+        checksumMode = (try? c.decode(BLEChecksumMode.self, forKey: .checksumMode)) ?? .none
     }
 
     var displayTitle: String {
@@ -79,6 +100,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published var notifyingCharacteristics: Set<CBUUID> = []
     @Published var logsByCharacteristic: [CBUUID: [BLELogEntry]] = [:]
     @Published var savedPackets: [SavedBLEPacket] = []
+    @Published var decodeRules: [BLEDecodeRule] = []
     @Published var scheduledPacketIDs: [UUID] = []
     @Published var isScheduledSending: Bool = false
     @Published var scheduledTargetCharacteristicUUID: CBUUID? = nil
@@ -97,6 +119,7 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     private let savedPacketsStorageKey = "ble_saved_packets_v1"
     private let scheduledIDsStorageKey = "ble_scheduled_packet_ids_v1"
+    private let decodeRulesStorageKey = "ble_decode_rules_v1"
     private var central: CBCentralManager?
     private var rssiTimer: Timer?
 
@@ -113,29 +136,66 @@ final class BluetoothManager: NSObject, ObservableObject {
         super.init()
         loadSavedPackets()
         loadScheduledPacketIDs()
+        loadDecodeRules()
     }
 
     // MARK: - 常用数据包增删与持久化
-    func addSavedPacket(name: String, payload: String, isHex: Bool) {
+    func addSavedPacket(name: String, payload: String, isHex: Bool, checksumMode: BLEChecksumMode = .none) {
         let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPayload.isEmpty else { return }
         let packet = SavedBLEPacket(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             payload: trimmedPayload,
-            isHex: isHex
+            isHex: isHex,
+            checksumMode: checksumMode
         )
         savedPackets.insert(packet, at: 0)
         persistSavedPackets()
     }
 
-    func updateSavedPacket(id: UUID, name: String, payload: String, isHex: Bool) {
+    func updateSavedPacket(id: UUID, name: String, payload: String, isHex: Bool, checksumMode: BLEChecksumMode = .none) {
         let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPayload.isEmpty,
               let idx = savedPackets.firstIndex(where: { $0.id == id }) else { return }
         savedPackets[idx].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         savedPackets[idx].payload = trimmedPayload
         savedPackets[idx].isHex = isHex
+        savedPackets[idx].checksumMode = checksumMode
         persistSavedPackets()
+    }
+
+    // MARK: - 收包协议解码规则增删与持久化
+    func addDecodeRule(_ rule: BLEDecodeRule) {
+        decodeRules.append(rule)
+        persistDecodeRules()
+    }
+
+    func updateDecodeRule(_ rule: BLEDecodeRule) {
+        if let idx = decodeRules.firstIndex(where: { $0.id == rule.id }) {
+            decodeRules[idx] = rule
+            persistDecodeRules()
+        }
+    }
+
+    func deleteDecodeRule(_ id: UUID) {
+        decodeRules.removeAll { $0.id == id }
+        persistDecodeRules()
+    }
+
+    func toggleDecodeRule(_ id: UUID) {
+        if let idx = decodeRules.firstIndex(where: { $0.id == id }) {
+            decodeRules[idx].isEnabled.toggle()
+            persistDecodeRules()
+        }
+    }
+
+    func addSampleDecodeRules() {
+        let samples: [BLEDecodeRule] = [
+            BLEDecodeRule(name: "电池电压", headerHex: "", byteOffset: 0, valueType: .uint16LE, scale: 0.01, offset: 0, unit: "V", decimals: 2),
+            BLEDecodeRule(name: "设备温度", headerHex: "", byteOffset: 2, valueType: .int16LE, scale: 0.1, offset: 0, unit: "°C", decimals: 1)
+        ]
+        decodeRules.append(contentsOf: samples)
+        persistDecodeRules()
     }
 
     func applyBackup(
@@ -143,6 +203,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         scheduledPacketIDs importedScheduledIDs: [UUID],
         scheduledIntervalMs importedIntervalMs: Int?,
         scheduledLoopEnabled importedLoop: Bool?,
+        decodeRules importedDecodeRules: [BLEDecodeRule]? = nil,
         merge: Bool
     ) {
         if merge {
@@ -154,10 +215,17 @@ final class BluetoothManager: NSObject, ObservableObject {
                     scheduledPacketIDs.append(id)
                 }
             }
+            if let importedDecodeRules {
+                let existingRuleIDs = Set(decodeRules.map(\.id))
+                decodeRules.append(contentsOf: importedDecodeRules.filter { !existingRuleIDs.contains($0.id) })
+            }
         } else {
             savedPackets = importedPackets
             let validIDs = Set(savedPackets.map(\.id))
             scheduledPacketIDs = importedScheduledIDs.filter { validIDs.contains($0) }
+            if let importedDecodeRules {
+                decodeRules = importedDecodeRules
+            }
         }
         if let importedIntervalMs, importedIntervalMs >= 50 {
             scheduledIntervalMs = importedIntervalMs
@@ -167,6 +235,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
         persistSavedPackets()
         persistScheduledPacketIDs()
+        persistDecodeRules()
     }
 
     func deleteSavedPacket(_ packet: SavedBLEPacket) {
@@ -400,11 +469,15 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     static func encodePacket(_ packet: SavedBLEPacket) -> Data? {
+        let baseData: Data?
         if packet.isHex {
-            return BLEFormatting.data(fromHex: packet.payload)
+            baseData = BLEFormatting.data(fromHex: packet.payload)
+        } else {
+            let d = packet.payload.data(using: .utf8)
+            baseData = (d?.isEmpty == false) ? d : nil
         }
-        guard let data = packet.payload.data(using: .utf8), !data.isEmpty else { return nil }
-        return data
+        guard let raw = baseData else { return nil }
+        return packet.checksumMode.apply(to: raw)
     }
 
     static func formatInterval(ms: Int) -> String {
@@ -443,6 +516,20 @@ final class BluetoothManager: NSObject, ObservableObject {
     private func persistSavedPackets() {
         if let encoded = try? JSONEncoder().encode(savedPackets) {
             UserDefaults.standard.set(encoded, forKey: savedPacketsStorageKey)
+        }
+    }
+
+    private func loadDecodeRules() {
+        guard let data = UserDefaults.standard.data(forKey: decodeRulesStorageKey),
+              let decoded = try? JSONDecoder().decode([BLEDecodeRule].self, from: data) else {
+            return
+        }
+        decodeRules = decoded
+    }
+
+    private func persistDecodeRules() {
+        if let encoded = try? JSONEncoder().encode(decodeRules) {
+            UserDefaults.standard.set(encoded, forKey: decodeRulesStorageKey)
         }
     }
 

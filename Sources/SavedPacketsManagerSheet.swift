@@ -57,9 +57,11 @@ struct ActiveScheduledSendBanner: View {
 /// 蓝牙首页左上角「数据包」独立管理面板：无需先连接设备即可添加、编辑、删除数据包及预设发送顺序
 struct SavedPacketsManagerSheet: View {
     @ObservedObject var manager: BluetoothManager
+    @ObservedObject var lanBridge: LANBridgeServer
     @Environment(\.dismiss) private var dismiss
 
     @State private var showAddSheet = false
+    @State private var showLANBridge = false
     @State private var editingPacket: SavedBLEPacket? = nil
 
     var body: some View {
@@ -113,7 +115,15 @@ struct SavedPacketsManagerSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showLANBridge = true
+                    } label: {
+                        Image(systemName: "desktopcomputer.and.arrow.down")
+                            .foregroundStyle(lanBridge.isRunning ? Color.green : BLEPalette.accentBlue)
+                    }
+
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         showAddSheet = true
@@ -123,14 +133,17 @@ struct SavedPacketsManagerSheet: View {
                     }
                 }
             }
+            .sheet(isPresented: $showLANBridge) {
+                LANBridgeSheet(server: lanBridge, bluetoothManager: manager)
+            }
             .sheet(isPresented: $showAddSheet) {
-                PacketEditorSheet(mode: .add) { name, payload, isHex in
-                    manager.addSavedPacket(name: name, payload: payload, isHex: isHex)
+                PacketEditorSheet(mode: .add) { name, payload, isHex, checksum in
+                    manager.addSavedPacket(name: name, payload: payload, isHex: isHex, checksumMode: checksum)
                 }
             }
             .sheet(item: $editingPacket) { packet in
-                PacketEditorSheet(mode: .edit(packet)) { name, payload, isHex in
-                    manager.updateSavedPacket(id: packet.id, name: name, payload: payload, isHex: isHex)
+                PacketEditorSheet(mode: .edit(packet)) { name, payload, isHex, checksum in
+                    manager.updateSavedPacket(id: packet.id, name: name, payload: payload, isHex: isHex, checksumMode: checksum)
                 }
             }
         }
@@ -170,6 +183,16 @@ struct SavedPacketsManagerSheet: View {
                         .padding(.vertical, 2)
                         .background((packet.isHex ? Color.orange : BLEPalette.accentBlue).opacity(0.16))
                         .clipShape(Capsule())
+
+                    if packet.checksumMode != .none {
+                        Text(packet.checksumMode.shortBadge)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.green)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.16))
+                            .clipShape(Capsule())
+                    }
 
                     Text(packet.displayTitle)
                         .font(.subheadline.weight(.semibold))
@@ -226,12 +249,13 @@ private struct PacketEditorSheet: View {
     }
 
     let mode: Mode
-    let onSave: (String, String, Bool) -> Void
+    let onSave: (String, String, Bool, BLEChecksumMode) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String = ""
     @State private var payload: String = ""
     @State private var isHex: Bool = true
+    @State private var checksumMode: BLEChecksumMode = .none
     @State private var errorText: String? = nil
 
     var body: some View {
@@ -273,6 +297,24 @@ private struct PacketEditorSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
+                    HStack {
+                        Text("发包自动追加校验码")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                        Spacer()
+                        Picker("校验码", selection: $checksumMode) {
+                            ForEach(BLEChecksumMode.allCases) { m in
+                                Text(m.displayName).tag(m)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(checksumMode == .none ? BLEPalette.labelGray : Color.orange)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(BLEPalette.sectionCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
                     if let errorText {
                         Text(errorText)
                             .font(.caption)
@@ -299,6 +341,7 @@ private struct PacketEditorSheet: View {
                     name = p.name
                     payload = p.payload
                     isHex = p.isHex
+                    checksumMode = p.checksumMode
                 }
             }
         }
@@ -320,7 +363,7 @@ private struct PacketEditorSheet: View {
             errorText = "HEX 格式无效，请输入偶数位十六进制字符"
             return
         }
-        onSave(name, trimmed, isHex)
+        onSave(name, trimmed, isHex, checksumMode)
         dismiss()
     }
 }

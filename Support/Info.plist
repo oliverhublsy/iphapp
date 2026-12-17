@@ -30,6 +30,8 @@
 	<string>用于获取当前位置的实时天气、显示您在地图上的位置并记录个人足迹热力图</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在同一 Wi-Fi 局域网下与 Windows 电脑快速互传文本、链接和蓝牙 HEX 数据包</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

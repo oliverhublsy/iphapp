@@ -10,9 +10,13 @@ struct HomeView: View {
     @ObservedObject var weatherManager: WeatherManager
     @ObservedObject var bluetoothManager: BluetoothManager
     @ObservedObject var trackManager: TrackManager
+    @ObservedObject var ambientAudio: PastureAmbientAudioEngine
+    @ObservedObject var lanBridge: LANBridgeServer
 
+    @AppStorage("pasture_tilt_parallax_enabled") private var tiltParallaxEnabled: Bool = true
     @State private var now = Date()
     @State private var showOpenFailedAlert = false
+    @State private var showLANBridgeSheet = false
 
     // 彩带礼花触发状态
     @State private var confettiBurst: ConfettiBurst? = nil
@@ -61,10 +65,32 @@ struct HomeView: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            // 1. 顶部右上角：星期几（一~七）+ 今日温度（完全不拦截牧场触摸）
+            // 1. 顶部右上角：白噪音一键开关（默认关闭）+ 星期几（一~七）+ 今日温度
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        ambientAudio.toggle()
+                    } label: {
+                        Image(systemName: ambientAudio.isEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ambientAudio.isEnabled ? Color.green : Color.white.opacity(0.72))
+                            .frame(width: 32, height: 32)
+                            .background(Color.black.opacity(0.36))
+                            .overlay {
+                                Circle()
+                                    .stroke(
+                                        ambientAudio.isEnabled ? Color.green.opacity(0.65) : Color.white.opacity(0.22),
+                                        lineWidth: 0.7
+                                    )
+                            }
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
+                    }
+                    .buttonStyle(.plain)
+
                     HStack(spacing: 6) {
                         Text(weekdaySingleChar)
                             .font(.system(size: 14, weight: .semibold))
@@ -89,10 +115,10 @@ struct HomeView: View {
                     }
                     .clipShape(Capsule())
                     .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
+                    .allowsHitTesting(false)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .allowsHitTesting(false)
 
                 Spacer()
             }
@@ -166,9 +192,10 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // 全屏自主意识小羊牧场 + 小黑球牧羊犬交互背景（实时同步今日天气）
+            // 全屏自主意识小羊牧场 + 小黑球牧羊犬交互背景（实时同步今日天气 + 摇一摇/微倾视差）
             SheepPastureBackgroundView(
                 weatherKind: weatherManager.snapshot?.kind ?? .clearDay,
+                tiltParallaxEnabled: tiltParallaxEnabled,
                 onBlackBallTap: {
                     triggerOffWorkMusic()
                 }
@@ -185,6 +212,9 @@ struct HomeView: View {
         .alert("无法打开网易云音乐", isPresented: $showOpenFailedAlert) {
             Button("好", role: .cancel) {}
         }
+        .sheet(isPresented: $showLANBridgeSheet) {
+            LANBridgeSheet(server: lanBridge, bluetoothManager: bluetoothManager)
+        }
         .sheet(isPresented: $showShareSheet) {
             if let url = shareBackupURL {
                 BackupShareSheet(items: [url])
@@ -199,128 +229,221 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 左侧边栏：全局配置与数据备份（导出 / 导入）
+    // MARK: - 左侧边栏：牧场体验、Windows 局域网传字与全局数据备份
     private var homeLeftSidebar: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("XiaoO 控制中心")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                    Text("数据备份与牧场指南")
-                        .font(.caption)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("XiaoO 控制中心")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                        Text("牧场感官 · 局域网互传 · 数据备份")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                    }
+                    Spacer()
+                    Button {
+                        closeSidebar()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // 1. 牧场感官与白噪音控制（默认静音）
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("牧场体验")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(BLEPalette.labelGray)
+
+                    Toggle(isOn: $ambientAudio.isEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("天气环境白噪音")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("当前随天气切换：\(ambientAudio.currentModeLabel)")
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                        }
+                    }
+                    .tint(Color.green)
+
+                    if ambientAudio.isEnabled {
+                        HStack(spacing: 8) {
+                            Image(systemName: "speaker.fill")
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                            Slider(value: $ambientAudio.volume, in: 0.05...1.0)
+                                .tint(Color.green)
+                            Image(systemName: "speaker.wave.3.fill")
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                        }
+                    }
+
+                    Divider().background(Color.white.opacity(0.10))
+
+                    Toggle(isOn: $tiltParallaxEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("手机微倾盒景视差")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("握持倾斜轻柔跟随 · 摇一摇震动牧场")
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                        }
+                    }
+                    .tint(BLEPalette.accentBlue)
                 }
-                Spacer()
+                .padding(12)
+                .background(Color.white.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                // 2. Windows ↔ iPhone 局域网极速传字 / 传 HEX 数据包
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     closeSidebar()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        showLANBridgeSheet = true
+                    }
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                .buttonStyle(.plain)
-            }
-
-            // 当前数据概览卡片
-            VStack(alignment: .leading, spacing: 8) {
-                Text("当前已保存数据")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BLEPalette.labelGray)
-                summaryRow(icon: "tray.full.fill", title: "蓝牙数据包", value: "\(bluetoothManager.savedPackets.count) 个")
-                summaryRow(icon: "map.fill", title: "足迹轨迹", value: "\(trackManager.sessions.count) 段 · \(trackManager.totalPointCount) 点")
-                summaryRow(icon: "tree.fill", title: "牧场树木", value: "\(PastureStorage.load()?.trees.count ?? PastureStorage.defaultTrees().count) 棵")
-            }
-            .padding(12)
-            .background(Color.white.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            // 导出 / 导入按钮组
-            VStack(spacing: 10) {
-                Button {
-                    exportAllBackup()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.up.fill")
-                        Text("导出全部配置与数据 (.json)")
+                    HStack(spacing: 10) {
+                        Image(systemName: "desktopcomputer.and.arrow.down")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.indigo.opacity(0.85))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Windows 局域网传字/发包")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                if lanBridge.isRunning {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 7, height: 7)
+                                }
+                            }
+                            Text(lanBridge.isRunning ? lanBridge.serverURLText : "同一 Wi-Fi 免云端互传文本与 HEX")
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(BLEPalette.labelGray)
                     }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(BLEPalette.accentBlue)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    importMergeMode = true
-                    showImportPicker = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.down.fill")
-                        Text("导入备份（合并保留现有）")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.green.opacity(0.75))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    importMergeMode = false
-                    showImportPicker = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.counterclockwise.circle.fill")
-                        Text("导入备份（覆盖恢复）")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let msg = backupMessage {
-                Text(msg.text)
-                    .font(.caption)
-                    .foregroundStyle(msg.isError ? Color.red : Color.green)
                     .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background((msg.isError ? Color.red : Color.green).opacity(0.14))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
 
-            // 牧场交互速查
-            VStack(alignment: .leading, spacing: 6) {
-                Text("牧场手势说明")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BLEPalette.labelGray)
-                Text("• 点击小黑球：放彩带并打开网易云听歌")
-                Text("• 双指拖动：上下调俯视角度，左右旋转视角")
-                Text("• 轻点空草地：种嫩草喂小羊")
-                Text("• 长按空草地：种一棵新树")
-                Text("• 连点树木 5 下：删除这棵树")
-            }
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.72))
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                // 3. 当前数据概览卡片
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("当前已保存数据")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BLEPalette.labelGray)
+                    summaryRow(icon: "tray.full.fill", title: "蓝牙数据包", value: "\(bluetoothManager.savedPackets.count) 个")
+                    summaryRow(icon: "waveform.path.ecg", title: "协议解码模板", value: "\(bluetoothManager.decodeRules.count) 条")
+                    summaryRow(icon: "map.fill", title: "足迹轨迹", value: "\(trackManager.sessions.count) 段 · \(trackManager.totalPointCount) 点")
+                    summaryRow(icon: "tree.fill", title: "牧场树木", value: "\(PastureStorage.load()?.trees.count ?? PastureStorage.defaultTrees().count) 棵")
+                }
+                .padding(12)
+                .background(Color.white.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Spacer()
+                // 4. 导出 / 导入按钮组
+                VStack(spacing: 10) {
+                    Button {
+                        exportAllBackup()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.and.arrow.up.fill")
+                            Text("导出全部配置与数据 (.json)")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(BLEPalette.accentBlue)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        importMergeMode = true
+                        showImportPicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.and.arrow.down.fill")
+                            Text("导入备份（合并保留现有）")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.green.opacity(0.75))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        importMergeMode = false
+                        showImportPicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.counterclockwise.circle.fill")
+                            Text("导入备份（覆盖恢复）")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let msg = backupMessage {
+                    Text(msg.text)
+                        .font(.caption)
+                        .foregroundStyle(msg.isError ? Color.red : Color.green)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background((msg.isError ? Color.red : Color.green).opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                // 5. 牧场交互速查
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("牧场手势说明")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BLEPalette.labelGray)
+                    Text("• 点击小黑球：放彩带并打开网易云听歌")
+                    Text("• 双指拖动：上下调俯视角度，左右旋转视角")
+                    Text("• 摇一摇手机：牧场大震动 + 漫天落樱")
+                    Text("• 轻点空草地：种嫩草喂小羊")
+                    Text("• 长按空草地：种一棵新树")
+                    Text("• 连点树木 5 下：删除这棵树")
+                }
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.72))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 26)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 18)
-        .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.ultraThinMaterial)
         .background(Color.black.opacity(0.72))

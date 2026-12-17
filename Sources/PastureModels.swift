@@ -138,6 +138,7 @@ enum BlackBallRenderer {
     static func draw(
         _ dog: BlackBallDogAgent,
         elapsedTime: CGFloat,
+        showRainShield: Bool = false,
         project: (CGPoint) -> (point: CGPoint, scale: CGFloat) = { ($0, 1.0) },
         in cg: CGContext
     ) {
@@ -216,6 +217,54 @@ enum BlackBallRenderer {
         if dog.orbitRingAlpha > 0.02 {
             drawOrbitalRibbons(center: center, radius: r, phase: dog.orbitPhase, alpha: dog.orbitRingAlpha, frontHalf: true, in: cg)
         }
+
+        // 9. 雨天 / 雷暴专属：小黑球头顶自动撑起半透明发光彩虹雨盾！
+        if showRainShield {
+            drawRainbowRainShield(center: center, radius: r, elapsedTime: elapsedTime, in: cg)
+        }
+    }
+
+    private static func drawRainbowRainShield(center: CGPoint, radius r: CGFloat, elapsedTime: CGFloat, in cg: CGContext) {
+        let domeR = r * 1.55
+        let domeCenter = CGPoint(x: center.x, y: center.y - r * 0.25)
+        let pulse = 0.78 + 0.22 * sin(elapsedTime * 4.2)
+
+        cg.saveGState()
+        // 半透明穹顶能量罩填充
+        let fillPath = UIBezierPath(
+            arcCenter: domeCenter,
+            radius: domeR,
+            startAngle: CGFloat.pi * 1.05,
+            endAngle: CGFloat.pi * -0.05,
+            clockwise: true
+        )
+        fillPath.close()
+        cg.setFillColor(UIColor(red: 0.45, green: 0.84, blue: 1.0, alpha: 0.16 * pulse).cgColor)
+        cg.addPath(fillPath.cgPath)
+        cg.fillPath()
+
+        // 三层纤细彩虹光弧护盾边缘
+        let arcColors: [UIColor] = [
+            UIColor(red: 0.30, green: 0.88, blue: 1.00, alpha: 0.85 * pulse),
+            UIColor(red: 0.68, green: 0.48, blue: 1.00, alpha: 0.72 * pulse),
+            UIColor(red: 1.00, green: 0.48, blue: 0.76, alpha: 0.58 * pulse)
+        ]
+        cg.setLineCap(.round)
+        for (idx, color) in arcColors.enumerated() {
+            let rr = domeR - CGFloat(idx) * 2.2
+            let arc = UIBezierPath(
+                arcCenter: domeCenter,
+                radius: rr,
+                startAngle: CGFloat.pi * 1.04,
+                endAngle: CGFloat.pi * -0.04,
+                clockwise: true
+            )
+            cg.setStrokeColor(color.cgColor)
+            cg.setLineWidth(idx == 0 ? 2.4 : 1.6)
+            cg.addPath(arc.cgPath)
+            cg.strokePath()
+        }
+        cg.restoreGState()
     }
 
     private static func makeSilhouettePath(shape: BlackBallShape, radius r: CGFloat) -> UIBezierPath {

@@ -11,6 +11,8 @@ struct ContentView: View {
     @StateObject private var weatherManager = WeatherManager()
     @StateObject private var trackManager = TrackManager()
     @StateObject private var roadManager = MinimalRoadNetworkManager()
+    @StateObject private var ambientAudio = PastureAmbientAudioEngine()
+    @StateObject private var lanBridge = LANBridgeServer()
 
     @State private var selectedTab: AppTab = .home
     @State private var isTrackFullscreen = false
@@ -22,14 +24,16 @@ struct ContentView: View {
             HomeView(
                 weatherManager: weatherManager,
                 bluetoothManager: bluetoothManager,
-                trackManager: trackManager
+                trackManager: trackManager,
+                ambientAudio: ambientAudio,
+                lanBridge: lanBridge
             )
             .tabItem {
                 Label("首页", systemImage: "house.fill")
             }
             .tag(AppTab.home)
 
-            BluetoothRootView(manager: bluetoothManager)
+            BluetoothRootView(manager: bluetoothManager, lanBridge: lanBridge)
                 .tabItem {
                     Label("蓝牙", systemImage: "dot.radiowaves.left.and.right")
                 }
@@ -49,8 +53,13 @@ struct ContentView: View {
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
         .onAppear {
+            lanBridge.bluetoothManager = bluetoothManager
             weatherManager.fetchOnceOnLaunch()
             trackManager.startIfNeeded()
+            ambientAudio.updateWeather(weatherManager.snapshot?.kind ?? .clearDay)
+        }
+        .onChange(of: weatherManager.snapshot?.kind) { _, newKind in
+            ambientAudio.updateWeather(newKind ?? .clearDay)
         }
         .onChange(of: trackManager.currentLocation) { _, loc in
             if let loc {

@@ -20,6 +20,7 @@ private func dismissSystemKeyboard() {
 /// 蓝牙 Tab 根视图（使用原生 NavigationStack + Toolbar，在 iOS 26 自动呈现原生液态玻璃按钮与返回动效）
 struct BluetoothRootView: View {
     @ObservedObject var manager: BluetoothManager
+    @ObservedObject var lanBridge: LANBridgeServer
     @State private var searchText = ""
     @State private var showServices = false
     @State private var showPacketsManager = false
@@ -82,7 +83,7 @@ struct BluetoothRootView: View {
                     }
                 }
                 .sheet(isPresented: $showPacketsManager) {
-                    SavedPacketsManagerSheet(manager: manager)
+                    SavedPacketsManagerSheet(manager: manager, lanBridge: lanBridge)
                 }
                 .navigationDestination(isPresented: $showServices) {
                     BluetoothServicesView(manager: manager) {
@@ -559,8 +560,10 @@ struct CharacteristicDetailView: View {
 
     @State private var inputText = ""
     @State private var isHexMode = true
+    @State private var checksumMode: BLEChecksumMode = .none
     @State private var inputFeedback: (text: String, isError: Bool)? = nil
     @State private var showAddPacketSheet = false
+    @State private var showDecodeRulesSheet = false
     @FocusState private var isInputFocused: Bool
 
     // 定时按序发送配置状态
@@ -666,6 +669,9 @@ struct CharacteristicDetailView: View {
                     .background(BLEPalette.sectionCard)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+                    // 收包协议解码仪表盘（按配置规则自动把 HEX 翻译为直观读数）
+                    decodedProtocolDashboardSection
+
                     // 写入数据 + 常用数据包 + 定时按序发送模块
                     if canWrite {
                         writeDataSection
@@ -739,11 +745,91 @@ struct CharacteristicDetailView: View {
                 initialIsHex: isHexMode
             ) { name, payload, isHex in
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                    manager.addSavedPacket(name: name, payload: payload, isHex: isHex)
+                    manager.addSavedPacket(name: name, payload: payload, isHex: isHex, checksumMode: checksumMode)
                 }
                 showFeedback("已添加到常用数据包", isError: false)
             }
         }
+        .sheet(isPresented: $showDecodeRulesSheet) {
+            BLEDecodeRulesSheet(manager: manager)
+        }
+    }
+
+    // MARK: - 收包协议实时解码仪表盘
+    private var decodedProtocolDashboardSection: some View {
+        let latestData = manager.characteristicValues[characteristic.uuid]
+        let decodedFields = latestData.map { BLEProtocolDecoder.decode(data: $0, rules: manager.decodeRules) } ?? []
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                    Text("协议解码仪表盘")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showDecodeRulesSheet = true
+                } label: {
+                    Text(manager.decodeRules.isEmpty ? "配置模板" : "模板 (\(manager.decodeRules.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(BLEPalette.accentBlue.opacity(0.16))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if manager.decodeRules.isEmpty {
+                Text("配置字节偏移、类型与缩放系数，自动把收到的 HEX 翻译为直观数值（如电压、温度、电量）。")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+            } else if decodedFields.isEmpty {
+                Text(latestData == nil ? "等待设备上报数据后自动解析..." : "当前最新帧未命中已启用的解码规则（请检查帧头或长度）。")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(decodedFields) { field in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(field.name)
+                                .font(.caption2)
+                                .foregroundStyle(BLEPalette.labelGray)
+                                .lineLimit(1)
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text(field.formattedValue)
+                                    .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                if !field.unit.isEmpty {
+                                    Text(field.unit)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(BLEPalette.accentBlue)
+                                }
+                            }
+                            Text("RAW: \(field.rawHex)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(BLEPalette.labelGray.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(BLEPalette.innerCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(BLEPalette.sectionCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - 写入数据卡片
@@ -788,6 +874,38 @@ struct CharacteristicDetailView: View {
             .padding(10)
             .background(BLEPalette.innerCard)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            // 自动校验码选择 + 拼接帧尾实时预览
+            HStack(spacing: 8) {
+                Text("自动校验码")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+                Spacer()
+                Picker("校验码", selection: $checksumMode) {
+                    ForEach(BLEChecksumMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(checksumMode == .none ? BLEPalette.labelGray : Color.orange)
+            }
+
+            if checksumMode != .none, let previewData = currentResolvedSendData() {
+                let tailHex = BLEFormatting.hexString(from: checksumMode.checksumBytes(for: currentRawInputData() ?? Data()))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动追加 \(checksumMode.shortBadge)：\(tailHex)")
+                        .font(.caption2.weight(.semibold).monospaced())
+                        .foregroundStyle(Color.orange)
+                    Text("完整帧：\(BLEFormatting.hexString(from: previewData))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(2)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
 
             if let feedback = inputFeedback {
                 Text(feedback.text)
@@ -954,17 +1072,29 @@ struct CharacteristicDetailView: View {
                 withAnimation(.easeOut(duration: 0.18)) {
                     isHexMode = packet.isHex
                     inputText = packet.payload
+                    checksumMode = packet.checksumMode
                 }
                 showFeedback("已填入「\(packet.displayTitle)」，点击发送即可", isError: false)
             } label: {
                 HStack(spacing: 10) {
-                    Text(packet.isHex ? "HEX" : "UTF-8")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(packet.isHex ? BLEPalette.accentBlue : .green)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background((packet.isHex ? BLEPalette.accentBlue : Color.green).opacity(0.15))
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    VStack(spacing: 3) {
+                        Text(packet.isHex ? "HEX" : "UTF-8")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(packet.isHex ? BLEPalette.accentBlue : .green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background((packet.isHex ? BLEPalette.accentBlue : Color.green).opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        if packet.checksumMode != .none {
+                            Text(packet.checksumMode.shortBadge)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1.5)
+                                .background(Color.orange.opacity(0.16))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         if !packet.name.isEmpty {
@@ -1398,26 +1528,34 @@ struct CharacteristicDetailView: View {
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-            manager.addSavedPacket(name: "", payload: trimmed, isHex: isHexMode)
+            manager.addSavedPacket(name: "", payload: trimmed, isHex: isHexMode, checksumMode: checksumMode)
         }
         showFeedback("已保存到常用数据包", isError: false)
     }
 
-    private func sendData() {
-        let payload: Data?
+    private func currentRawInputData() -> Data? {
         if isHexMode {
-            payload = BLEFormatting.data(fromHex: inputText)
-        } else {
-            payload = inputText.data(using: .utf8)
+            return BLEFormatting.data(fromHex: inputText)
         }
-        guard let payload, !payload.isEmpty else {
+        let d = inputText.data(using: .utf8)
+        return (d?.isEmpty == false) ? d : nil
+    }
+
+    private func currentResolvedSendData() -> Data? {
+        guard let raw = currentRawInputData(), !raw.isEmpty else { return nil }
+        return checksumMode.apply(to: raw)
+    }
+
+    private func sendData() {
+        guard let finalPayload = currentResolvedSendData(), !finalPayload.isEmpty else {
             showFeedback(isHexMode ? "HEX 格式不正确（需为偶数位 0-9 / A-F）" : "请输入要发送的文本", isError: true)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        manager.write(payload, to: characteristic, isHexDisplay: isHexMode)
-        showFeedback("已发送 \(payload.count) 字节", isError: false)
+        manager.write(finalPayload, to: characteristic, isHexDisplay: isHexMode || checksumMode != .none)
+        let suffix = checksumMode == .none ? "" : "（含 \(checksumMode.shortBadge)）"
+        showFeedback("已发送 \(finalPayload.count) 字节\(suffix)", isError: false)
     }
 
     private func showFeedback(_ text: String, isError: Bool) {

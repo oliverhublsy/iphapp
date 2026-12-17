@@ -3,20 +3,23 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-// MARK: - SwiftUI 桥接视图：全屏可交互自主意识小羊牧场背景（同步实时天气 + 小黑球牧羊犬 + 双指拖动视角）
+// MARK: - SwiftUI 桥接视图：全屏可交互自主意识小羊牧场背景（同步实时天气 + 小黑球牧羊犬 + 双指2.5D调角 + 摇一摇/视差）
 struct SheepPastureBackgroundView: UIViewRepresentable {
     var weatherKind: WeatherKind
+    var tiltParallaxEnabled: Bool = true
     var onBlackBallTap: () -> Void
 
     func makeUIView(context: Context) -> SheepPastureStageView {
         let view = SheepPastureStageView()
         view.weatherKind = weatherKind
+        view.tiltParallaxEnabled = tiltParallaxEnabled
         view.onBlackBallTap = onBlackBallTap
         return view
     }
 
     func updateUIView(_ uiView: SheepPastureStageView, context: Context) {
         uiView.weatherKind = weatherKind
+        uiView.tiltParallaxEnabled = tiltParallaxEnabled
         uiView.onBlackBallTap = onBlackBallTap
     }
 }
@@ -198,11 +201,19 @@ final class SheepPastureStageView: UIView {
             }
         }
     }
+    var tiltParallaxEnabled: Bool = true
     var onBlackBallTap: (() -> Void)?
 
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsedTime: CGFloat = 0
+
+    // CoreMotion 摇一摇与微倾视差状态
+    private let motionController = PastureMotionController()
+    private var targetParallaxYawDeg: CGFloat = 0
+    private var targetParallaxPitchDeg: CGFloat = 0
+    private var parallaxYawDeg: CGFloat = 0
+    private var parallaxPitchDeg: CGFloat = 0
 
     // 两层无穿帮 2.5D 舞台：GPU 3D 无限草场地形层 (z=1500) -> 立体直立前景绘制层 (z=4000)
     // zPosition 留足安全间距，彻底杜绝 Core Animation 3D 倾斜时与背景/前景发生 Z 轴相交分层！
@@ -283,6 +294,20 @@ final class SheepPastureStageView: UIView {
         setupTreesAndClouds()
         configureWeatherState()
 
+        motionController.onTiltChanged = { [weak self] gx, gy in
+            guard let self else { return }
+            if self.tiltParallaxEnabled && !self.isTiltingCamera {
+                self.targetParallaxYawDeg = -gx * 5.5
+                self.targetParallaxPitchDeg = gy * 4.5
+            } else {
+                self.targetParallaxYawDeg = 0
+                self.targetParallaxPitchDeg = 0
+            }
+        }
+        motionController.onShake = { [weak self] impulse in
+            self?.triggerShakeEarthquake(impulse: impulse)
+        }
+
         backupObserver = NotificationCenter.default.addObserver(
             forName: .xiaooDidRestoreBackup,
             object: nil,
@@ -300,13 +325,16 @@ final class SheepPastureStageView: UIView {
         super.didMoveToWindow()
         if window != nil {
             startLoop()
+            motionController.start()
         } else {
             stopLoop()
+            motionController.stop()
         }
     }
 
     deinit {
         stopLoop()
+        motionController.stop()
         if let backupObserver {
             NotificationCenter.default.removeObserver(backupObserver)
         }
@@ -376,11 +404,12 @@ final class SheepPastureStageView: UIView {
     }
 
     private var pitchRadians: CGFloat {
-        cameraPitchDeg * CGFloat.pi / 180.0
+        let combined = min(45.0, max(0.0, cameraPitchDeg + parallaxPitchDeg))
+        return combined * CGFloat.pi / 180.0
     }
 
     private var yawRadians: CGFloat {
-        cameraYawDeg * CGFloat.pi / 180.0
+        (cameraYawDeg + parallaxYawDeg) * CGFloat.pi / 180.0
     }
 
     /// 居中核心牧场区域（与屏幕比例一致，四周向外无限延伸为无边草场）
@@ -737,6 +766,12 @@ final class SheepPastureStageView: UIView {
     }
 
     private func updateCameraInertia(dt: CGFloat) {
+        // 平滑插值手机握持微倾视差（极克制、不晕眩）
+        let targetP: CGFloat = (tiltParallaxEnabled && !isTiltingCamera) ? targetParallaxPitchDeg : 0
+        let targetY: CGFloat = (tiltParallaxEnabled && !isTiltingCamera) ? targetParallaxYawDeg : 0
+        parallaxPitchDeg += (targetP - parallaxPitchDeg) * min(1.0, dt * 6.5)
+        parallaxYawDeg += (targetY - parallaxYawDeg) * min(1.0, dt * 6.5)
+
         if isTiltingCamera {
             angleHudAlpha = min(1.0, angleHudAlpha + dt * 6.0)
             return
@@ -765,6 +800,53 @@ final class SheepPastureStageView: UIView {
             didPlantTreeDuringHold = true
             pendingTreePlantWorldPoint = nil
             plantTree(at: worldPt)
+        }
+    }
+
+    /// 摇一摇手机触发「牧场大震动」：小羊弹飞滚团 + 小黑球炫彩翻滚 + 全部树木掉满屏樱花瓣/嫩叶 + CoreHaptics 闷震
+    private func triggerShakeEarthquake(impulse: CGPoint) {
+        let size = activeWorldSize()
+        guard size.width > 10, size.height > 10 else { return }
+
+        PastureHapticEngine.shared.playShakeRumble()
+        screenShakeAmount = 8.5
+
+        let dirX = abs(impulse.x) > 0.15 ? impulse.x : CGFloat.random(in: -1...1)
+        let dirY = abs(impulse.y) > 0.15 ? impulse.y : CGFloat.random(in: -1...1)
+        let normLen = max(0.2, hypot(dirX, dirY))
+        let nx = dirX / normLen
+        let ny = dirY / normLen
+
+        for sheep in sheepList where sheep.state != .grabbed {
+            sheep.fightPartnerID = nil
+            sheep.jumpVel = CGFloat.random(in: 120...185)
+            sheep.squashX = 0.78
+            sheep.squashY = 1.24
+            sheep.vel = CGPoint(
+                x: nx * CGFloat.random(in: 55...115) + CGFloat.random(in: -25...25),
+                y: ny * CGFloat.random(in: 55...115) + CGFloat.random(in: -25...25)
+            )
+            sheep.state = .dizzy
+            sheep.stateTimer = 0
+            sheep.stateDuration = CGFloat.random(in: 1.5...2.3)
+            spawnParticle(.dust, at: sheep.pos, count: 3)
+        }
+
+        if let dog = blackBallDog {
+            dog.mood = .celebrating
+            dog.shape = Bool.random() ? .hexagon : .triangle
+            dog.moodTimer = 0
+            dog.moodDuration = 2.4
+            dog.jumpVel = 165
+            dog.rainbowArcProgress = 0.04
+            spawnParticle(.star, at: CGPoint(x: dog.pos.x, y: dog.pos.y - 24), count: 8)
+            spawnParticle(.shockwave, at: dog.pos, count: 1)
+        }
+
+        for i in trees.indices {
+            trees[i].swayVel += (nx >= 0 ? 1.0 : -1.0) * CGFloat.random(in: 7.0...11.5)
+            let center = treeWorldCenter(for: trees[i], in: size)
+            spawnParticle(trees[i].isSakura ? .sakuraPetal : .leaf, at: center, count: 6)
         }
     }
 
@@ -1121,7 +1203,8 @@ final class SheepPastureStageView: UIView {
         }
         let nx = dx / dist
         let ny = dy / dist
-        let stepDist = min(dist, speed * dt)
+        let weatherSpeedScale: CGFloat = weatherKind == .snow ? 0.72 : 1.0
+        let stepDist = min(dist, speed * weatherSpeedScale * dt)
         dog.pos.x += nx * stepDist
         dog.pos.y += ny * stepDist
         dog.facingAngle = atan2(ny, nx)
@@ -1342,8 +1425,8 @@ final class SheepPastureStageView: UIView {
                     spawnParticle(.dust, at: sheep.pos, count: 2)
                 }
                 if arrived || sheep.stateTimer >= sheep.stateDuration {
-                    // 猛撞到目标点！爆出冲击波 + 强震反馈 + 小羊弹回晕乎乎冒星星
-                    heavyImpact.impactOccurred()
+                    // 猛撞到目标点！爆出冲击波 + CoreHaptics 闷震反馈 + 小羊弹回晕乎乎冒星星
+                    PastureHapticEngine.shared.playThud(intensity: 0.92)
                     screenShakeAmount = 5.5
                     spawnParticle(.shockwave, at: sheep.pos, count: 1)
                     spawnParticle(.spark, at: headPoint(for: sheep), count: 10)
@@ -1431,7 +1514,7 @@ final class SheepPastureStageView: UIView {
                     // 两羊脑门碰撞！
                     let mid = CGPoint(x: (sheep.pos.x + partner.pos.x) * 0.5, y: (sheep.pos.y + partner.pos.y) * 0.5)
                     if sheep.id < partner.id {
-                        lightImpact.impactOccurred()
+                        PastureHapticEngine.shared.playThud(intensity: 0.65)
                         spawnParticle(.spark, at: mid, count: 8)
                         spawnParticle(.shockwave, at: mid, count: 1)
                     }
@@ -1508,14 +1591,61 @@ final class SheepPastureStageView: UIView {
         spawnParticle(.angerMark, at: CGPoint(x: b.pos.x, y: b.pos.y - 22 * b.baseScale), count: 1)
     }
 
+    private func nearestTreeShelterPoint(for pos: CGPoint, in size: CGSize) -> CGPoint? {
+        guard !trees.isEmpty else { return nil }
+        let closest = trees.min { a, b in
+            let pa = treeWorldCenter(for: a, in: size)
+            let pb = treeWorldCenter(for: b, in: size)
+            return hypot(pa.x - pos.x, pa.y - pos.y) < hypot(pb.x - pos.x, pb.y - pos.y)
+        }
+        guard let tree = closest else { return nil }
+        let center = treeWorldCenter(for: tree, in: size)
+        return CGPoint(
+            x: center.x + CGFloat.random(in: -tree.radius * 0.55...tree.radius * 0.55),
+            y: center.y + tree.radius * 0.28 + CGFloat.random(in: -6...10)
+        )
+    }
+
     private func chooseNextAutonomousState(for sheep: SheepAgent) {
         let size = activeWorldSize()
         sheep.stateTimer = 0
         sheep.fightPartnerID = nil
 
-        // 1. 特别脏 -> 去左侧小溪洗澡
+        // 0. 雨天 / 雷暴专属行为：优先跑到最近树冠底下躲雨避湿！
+        if (weatherKind == .rain || weatherKind == .thunderstorm),
+           let shelter = nearestTreeShelterPoint(for: sheep.pos, in: size) {
+            let distToShelter = hypot(shelter.x - sheep.pos.x, shelter.y - sheep.pos.y)
+            if distToShelter > 32 && CGFloat.random(in: 0...1) < 0.72 {
+                sheep.state = .wandering
+                sheep.targetPos = shelter
+                sheep.stateDuration = 7.0
+                return
+            } else if distToShelter <= 36 && !isInStream(sheep.pos, in: size, margin: 6) {
+                sheep.state = CGFloat.random(in: 0...1) < 0.68 ? .sleeping : .grazing
+                sheep.stateDuration = CGFloat.random(in: 6.5...11.0)
+                return
+            }
+        }
+
+        // 0.5 下雪天专属行为：小羊缩成一团取暖，更喜欢靠拢羊群中心
+        if weatherKind == .snow && !sheepList.isEmpty && CGFloat.random(in: 0...1) < 0.52 {
+            let sum = sheepList.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.pos.x, y: $0.y + $1.pos.y) }
+            let center = CGPoint(x: sum.x / CGFloat(sheepList.count), y: sum.y / CGFloat(sheepList.count))
+            let distToFlock = hypot(center.x - sheep.pos.x, center.y - sheep.pos.y)
+            if distToFlock > 52 {
+                sheep.state = .wandering
+                sheep.targetPos = CGPoint(
+                    x: center.x + CGFloat.random(in: -32...32),
+                    y: center.y + CGFloat.random(in: -32...32)
+                )
+                sheep.stateDuration = 5.5
+                return
+            }
+        }
+
+        // 1. 特别脏 -> 去左侧小溪洗澡（雷暴/下雪天不下水）
         let bathThreshold: CGFloat = sheep.personality == .neat ? 0.52 : 0.30
-        if sheep.cleanliness < bathThreshold {
+        if sheep.cleanliness < bathThreshold && weatherKind != .thunderstorm && weatherKind != .snow {
             sheep.state = .goingToBath
             sheep.targetPos = randomStreamBathPoint(near: sheep.pos, in: size)
             sheep.stateDuration = 12.0
@@ -1597,7 +1727,8 @@ final class SheepPastureStageView: UIView {
         let desiredAngle = atan2(dy, dx)
         sheep.facingAngle = lerpAngle(from: sheep.facingAngle, to: desiredAngle, factor: min(1.0, dt * 10.0))
 
-        let stepDist = min(dist, speed * dt)
+        let weatherSpeedScale: CGFloat = weatherKind == .snow ? 0.72 : 1.0
+        let stepDist = min(dist, speed * weatherSpeedScale * dt)
         sheep.pos.x += (dx / dist) * stepDist
         sheep.pos.y += (dy / dist) * stepDist
         sheep.walkPhase += dt * (speed * 0.24)
@@ -1958,9 +2089,9 @@ final class SheepPastureStageView: UIView {
     private func handleTap(at pt: CGPoint) {
         let size = activeWorldSize()
 
-        // 0. 点中小黑球牧羊犬 -> 炫彩星环庆祝并触发跳转网易云播放音乐！
+        // 0. 点中小黑球牧羊犬 -> 炫彩星环庆祝 + CoreHaptics 清脆双震并触发跳转网易云播放音乐！
         if blackBallHitTest(at: pt), let dog = blackBallDog {
-            mediumImpact.impactOccurred()
+            PastureHapticEngine.shared.playBounce()
             dog.mood = .celebrating
             dog.shape = .circle
             dog.moodTimer = 0
@@ -2002,7 +2133,7 @@ final class SheepPastureStageView: UIView {
                 persistPastureProps()
             } else {
                 trees[i].swayVel += (pt.x < treeCenter.x ? 1.0 : -1.0) * (5.8 + CGFloat(trees[i].tapCount) * 1.4)
-                lightImpact.impactOccurred()
+                PastureHapticEngine.shared.playLeafRustle()
                 spawnParticle(trees[i].isSakura ? .sakuraPetal : .leaf, at: treeCenter, count: 10)
             }
             return
@@ -2582,12 +2713,19 @@ final class SheepPastureStageView: UIView {
         }
 
         actors.sort { $0.sortY < $1.sortY }
+        let isRaining = (weatherKind == .rain || weatherKind == .thunderstorm)
         for actor in actors {
             switch actor {
             case .sheep(let sheep, let pt, let scale):
                 drawSheep(sheep, at: pt, perspectiveScale: scale, in: cg)
             case .dog(let dog, _, _):
-                BlackBallRenderer.draw(dog, elapsedTime: elapsedTime, project: { self.projectToScreen($0) }, in: cg)
+                BlackBallRenderer.draw(
+                    dog,
+                    elapsedTime: elapsedTime,
+                    showRainShield: isRaining,
+                    project: { self.projectToScreen($0) },
+                    in: cg
+                )
             case .tree(let tree, let pt, let scale):
                 drawSingleTree(tree, at: pt, perspectiveScale: scale, in: cg)
             }
@@ -2700,7 +2838,9 @@ final class SheepPastureStageView: UIView {
         cg.saveGState()
         let breathScale = isSleeping ? (1.0 + sin(sheep.breathPhase) * 0.045) : (1.0 + sin(sheep.breathPhase) * 0.015)
         let verticalOffset = (sheep.jumpHeight + (isBathing ? -3.0 : 0.0)) * perspectiveScale
-        cg.translateBy(x: screenPos.x, y: screenPos.y - verticalOffset)
+        // 下雪天小羊轻微打哆嗦取暖动画
+        let shiverX: CGFloat = (weatherKind == .snow && !isSleeping) ? sin(elapsedTime * 34.0 + CGFloat(sheep.id) * 1.7) * 1.15 * perspectiveScale : 0
+        cg.translateBy(x: screenPos.x + shiverX, y: screenPos.y - verticalOffset)
         cg.scaleBy(x: s * sheep.squashX * breathScale, y: s * sheep.squashY / breathScale)
 
         // 2. 四只小黑短腿（洗澡泡水里时只露出上半身，睡觉时收在肚子下面）

@@ -7,11 +7,12 @@ struct XiaoOBackupPayload: Codable {
     let schemaVersion: Int
     let exportedAt: Date
 
-    // 蓝牙常用数据包与定时发送配置
+    // 蓝牙常用数据包、定时发送配置与协议解码模板
     let savedPackets: [SavedBLEPacket]
     let scheduledPacketIDs: [UUID]
     let scheduledIntervalMs: Int
     let scheduledLoopEnabled: Bool
+    let decodeRules: [BLEDecodeRule]?
 
     // 足迹历史轨迹与地图样式偏好
     let trackSessions: [TrackSession]
@@ -52,6 +53,7 @@ enum AppBackupManager {
             scheduledPacketIDs: bluetooth.scheduledPacketIDs,
             scheduledIntervalMs: bluetooth.scheduledIntervalMs,
             scheduledLoopEnabled: bluetooth.scheduledLoopEnabled,
+            decodeRules: bluetooth.decodeRules,
             trackSessions: track.sessions,
             heatmapThemeRaw: track.themeRawValue,
             mapBackdropStyleRaw: track.mapStyleRawValue,
@@ -94,12 +96,13 @@ enum AppBackupManager {
             throw AppBackupError.invalidFormat
         }
 
-        // 1. 恢复蓝牙常用数据包与定时参数
+        // 1. 恢复蓝牙常用数据包、定时参数与协议解码模板
         bluetooth.applyBackup(
             savedPackets: payload.savedPackets,
             scheduledPacketIDs: payload.scheduledPacketIDs,
             scheduledIntervalMs: payload.scheduledIntervalMs,
             scheduledLoopEnabled: payload.scheduledLoopEnabled,
+            decodeRules: payload.decodeRules,
             merge: merge
         )
 
