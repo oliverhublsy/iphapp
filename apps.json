@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.30",
+          "buildVersion": "30",
+          "date": "2026-12-17T08:21:10Z",
+          "localizedDescription": "Add #2 motion/haptics pasture, #5 BLE CRC & protocol decoder, #7 weather behaviors & ambient audio, #11 Windows-iPhone LAN bridge",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-30/HelloiPhone.ipa",
+          "size": 1170168,
+          "sha256": "c35e17c30b6aba7a9341c5575375eea2958142e277713b72f107f12703c71bbf",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.29",
           "buildVersion": "29",
           "date": "2026-12-16T07:06:42Z",
@@ -106,16 +116,6 @@
           "size": 673902,
           "sha256": "2941eedc42fd04e0b797ca5d8fc22d01001eecafd492dad0f0fb6e9fb3b6e42d",
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.20",
-          "buildVersion": "20",
-          "date": "2026-12-14T14:30:35Z",
-          "localizedDescription": "Rebuild Watch honeycomb launcher with 120Hz UIScrollView physics, solid colorful icons, and reorder tabs",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-20/HelloiPhone.ipa",
-          "size": 566369,
-          "sha256": "d2499b278f729800db2823b33d6c6bc9c93a5d8caf011418923170c4d49b0cc0",
-          "minOSVersion": "17.0"
         }
       ],
       "appPermissions": {
@@ -124,7 +124,8 @@
           "NSBluetoothAlwaysUsageDescription": "用于扫描、连接和调试附近的蓝牙 BLE 设备",
           "NSBluetoothPeripheralUsageDescription": "用于扫描、连接和调试附近的蓝牙 BLE 设备",
           "NSLocationWhenInUseUsageDescription": "用于获取当前位置的实时天气、显示您在地图上的位置并记录个人足迹热力图",
-          "NSLocationAlwaysAndWhenInUseUsageDescription": "用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹"
+          "NSLocationAlwaysAndWhenInUseUsageDescription": "用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹",
+          "NSLocalNetworkUsageDescription": "用于在同一 Wi-Fi 局域网下与 Windows 电脑快速互传文本、链接和蓝牙 HEX 数据包"
         }
       }
     }
