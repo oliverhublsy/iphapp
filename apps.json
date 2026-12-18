@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.31",
+          "buildVersion": "31",
+          "date": "2026-12-18T14:54:37Z",
+          "localizedDescription": "Add personal NAS tab: OrangePi server status, doc sync/MD+DOCX preview, iPhone photo incremental backup & cleanup",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-31/HelloiPhone.ipa",
+          "size": 1592912,
+          "sha256": "768519ca16386a6ecff46435b1a672d71f221b6e6f8b7b46a4b3c9bee9744858",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.30",
           "buildVersion": "30",
           "date": "2026-12-17T08:21:10Z",
@@ -106,16 +116,6 @@
           "size": 712113,
           "sha256": "fb94f71586918685897e2bcc2633ac86519d771e12fde8ef43481f235336f832",
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.21",
-          "buildVersion": "21",
-          "date": "2026-12-14T14:57:03Z",
-          "localizedDescription": "Fill unset Watch launcher slots with animal icons and add scheduled sequential BLE packet sender",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-21/HelloiPhone.ipa",
-          "size": 673902,
-          "sha256": "2941eedc42fd04e0b797ca5d8fc22d01001eecafd492dad0f0fb6e9fb3b6e42d",
-          "minOSVersion": "17.0"
         }
       ],
       "appPermissions": {
@@ -125,7 +125,9 @@
           "NSBluetoothPeripheralUsageDescription": "用于扫描、连接和调试附近的蓝牙 BLE 设备",
           "NSLocationWhenInUseUsageDescription": "用于获取当前位置的实时天气、显示您在地图上的位置并记录个人足迹热力图",
           "NSLocationAlwaysAndWhenInUseUsageDescription": "用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹",
-          "NSLocalNetworkUsageDescription": "用于在同一 Wi-Fi 局域网下与 Windows 电脑快速互传文本、链接和蓝牙 HEX 数据包"
+          "NSLocalNetworkUsageDescription": "用于在同一 Wi-Fi 局域网下连接香橙派个人服务器/NAS，或与 Windows 电脑快速互传文本与蓝牙 HEX 数据包",
+          "NSPhotoLibraryUsageDescription": "用于读取手机相册中的照片和视频，增量备份到您的香橙派个人 NAS，并在确认备份安全后清理释放手机内存",
+          "NSPhotoLibraryAddUsageDescription": "用于将个人 NAS 中的照片和视频下载保存回 iPhone 相册"
         }
       }
     }
