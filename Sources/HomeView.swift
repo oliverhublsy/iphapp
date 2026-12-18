@@ -346,7 +346,7 @@ struct HomeView: View {
 
                 // 3. 当前数据概览卡片
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("当前已保存数据")
+                    Text("当前已保存数据（可在「个人云」Tab 备份至香橙派）")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(BLEPalette.labelGray)
                     summaryRow(icon: "tray.full.fill", title: "蓝牙数据包", value: "\(bluetoothManager.savedPackets.count) 个")

@@ -31,11 +31,30 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>用于在锁屏或后台移动时持续记录您的个人足迹热力轨迹</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于在同一 Wi-Fi 局域网下与 Windows 电脑快速互传文本、链接和蓝牙 HEX 数据包</string>
+	<string>用于在同一 Wi-Fi 局域网下连接香橙派个人服务器/NAS，或与 Windows 电脑快速互传文本与蓝牙 HEX 数据包</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于读取手机相册中的照片和视频，增量备份到您的香橙派个人 NAS，并在确认备份安全后清理释放手机内存</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将个人 NAS 中的照片和视频下载保存回 iPhone 相册</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_http._tcp</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
 	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>orpheus</string>

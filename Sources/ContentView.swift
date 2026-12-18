@@ -4,6 +4,7 @@ enum AppTab: Hashable {
     case home
     case bluetooth
     case track
+    case nas
 }
 
 struct ContentView: View {
@@ -13,6 +14,8 @@ struct ContentView: View {
     @StateObject private var roadManager = MinimalRoadNetworkManager()
     @StateObject private var ambientAudio = PastureAmbientAudioEngine()
     @StateObject private var lanBridge = LANBridgeServer()
+    @StateObject private var nasClient = NASClient()
+    @StateObject private var photoBackup = PhotoBackupManager()
 
     @State private var selectedTab: AppTab = .home
     @State private var isTrackFullscreen = false
@@ -49,6 +52,17 @@ struct ContentView: View {
                 Label("轨迹", systemImage: "map.fill")
             }
             .tag(AppTab.track)
+
+            NASRootView(
+                nasClient: nasClient,
+                photoBackup: photoBackup,
+                bluetoothManager: bluetoothManager,
+                trackManager: trackManager
+            )
+            .tabItem {
+                Label("个人云", systemImage: "server.rack")
+            }
+            .tag(AppTab.nas)
         }
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
