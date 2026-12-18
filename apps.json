@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.32",
+          "buildVersion": "32",
+          "date": "2026-12-18T16:26:04Z",
+          "localizedDescription": "支持后台与锁屏持续记录轨迹，新增锁屏实时活动及暂停/继续/停止控制",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-32/HelloiPhone.ipa",
+          "size": 1733309,
+          "sha256": "2fc962b2e547c4637003e495b6ae1d503845f8e13a6ab730d35a01b64f627593",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.33",
           "buildVersion": "33",
           "date": "2026-12-18T16:13:21Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-24/HelloiPhone.ipa",
           "size": 886674,
           "sha256": "1c18dbb75d38c498f6144c3b1d32a36e5c85aacc504d5b466aa0be726c384d08",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.23",
-          "buildVersion": "23",
-          "date": "2026-12-14T15:36:24Z",
-          "localizedDescription": "Update PROJECT_SYNC.md with latest architecture, features, CI runner, and SideStore setup",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-23/HelloiPhone.ipa",
-          "size": 712113,
-          "sha256": "831f1e2f245f2c71624d1c3c7f2985948d2e5332328fcd08d13ca43c31f37cec",
           "minOSVersion": "17.0"
         }
       ],
