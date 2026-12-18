@@ -18,8 +18,12 @@ struct SheepPastureBackgroundView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SheepPastureStageView, context: Context) {
-        uiView.weatherKind = weatherKind
-        uiView.tiltParallaxEnabled = tiltParallaxEnabled
+        if uiView.weatherKind != weatherKind {
+            uiView.weatherKind = weatherKind
+        }
+        if uiView.tiltParallaxEnabled != tiltParallaxEnabled {
+            uiView.tiltParallaxEnabled = tiltParallaxEnabled
+        }
         uiView.onBlackBallTap = onBlackBallTap
     }
 }
@@ -234,6 +238,9 @@ final class SheepPastureStageView: UIView {
     private var yawVelocity: CGFloat = 0
     private var angleHudAlpha: CGFloat = 0
     private var isTiltingCamera = false
+    private var lastAppliedPitchRad: CGFloat = .nan
+    private var lastAppliedYawRad: CGFloat = .nan
+    private var lastAppliedShake: CGFloat = -1
     private var lastPanMidpoint: CGPoint = .zero
     private var lastPanTimestamp: CFTimeInterval = 0
     private var activeTouches: Set<UITouch> = []
@@ -381,6 +388,7 @@ final class SheepPastureStageView: UIView {
             terrainLayer.bounds = CGRect(origin: .zero, size: worldSize)
             terrainLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
             CATransaction.commit()
+            lastAppliedPitchRad = .nan
             applyTerrainPerspectiveTransform()
 
             if sheepList.isEmpty {
@@ -442,15 +450,29 @@ final class SheepPastureStageView: UIView {
     }
 
     private func applyTerrainPerspectiveTransform() {
+        let curPitch = pitchRadians
+        let curYaw = yawRadians
+        let isShaking = screenShakeAmount > 0.1
+        if !isShaking &&
+           lastAppliedShake == 0 &&
+           abs(curPitch - lastAppliedPitchRad) < 0.0001 &&
+           abs(curYaw - lastAppliedYawRad) < 0.0001 {
+            return
+        }
+
+        lastAppliedPitchRad = curPitch
+        lastAppliedYawRad = curYaw
+        lastAppliedShake = isShaking ? screenShakeAmount : 0
+
         let d = perspectiveDistance
         var t = CATransform3DIdentity
         t.m34 = -1.0 / d
         // 屏幕震动叠加
-        let shakeX = screenShakeAmount > 0.1 ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
-        let shakeY = screenShakeAmount > 0.1 ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
+        let shakeX = isShaking ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
+        let shakeY = isShaking ? CGFloat.random(in: -screenShakeAmount...screenShakeAmount) : 0
         t = CATransform3DTranslate(t, shakeX, shakeY, 0)
-        t = CATransform3DRotate(t, pitchRadians, 1, 0, 0)
-        t = CATransform3DRotate(t, yawRadians, 0, 0, 1)
+        t = CATransform3DRotate(t, curPitch, 1, 0, 0)
+        t = CATransform3DRotate(t, curYaw, 0, 0, 1)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -773,6 +795,10 @@ final class SheepPastureStageView: UIView {
         let targetY: CGFloat = (tiltParallaxEnabled && !isTiltingCamera) ? targetParallaxYawDeg : 0
         parallaxPitchDeg += (targetP - parallaxPitchDeg) * min(1.0, dt * 6.5)
         parallaxYawDeg += (targetY - parallaxYawDeg) * min(1.0, dt * 6.5)
+        if (!tiltParallaxEnabled || isTiltingCamera) {
+            if abs(parallaxPitchDeg) < 0.01 { parallaxPitchDeg = 0 }
+            if abs(parallaxYawDeg) < 0.01 { parallaxYawDeg = 0 }
+        }
 
         if isTiltingCamera {
             angleHudAlpha = min(1.0, angleHudAlpha + dt * 6.0)
@@ -2871,8 +2897,9 @@ final class SheepPastureStageView: UIView {
         cg.saveGState()
         let breathScale = isSleeping ? (1.0 + sin(sheep.breathPhase) * 0.045) : (1.0 + sin(sheep.breathPhase) * 0.015)
         let verticalOffset = (sheep.jumpHeight + (isBathing ? -3.0 : 0.0)) * perspectiveScale
-        // 下雪天小羊轻微打哆嗦取暖动画
-        let shiverX: CGFloat = (weatherKind == .snow && !isSleeping) ? sin(elapsedTime * 34.0 + CGFloat(sheep.id) * 1.7) * 1.15 * perspectiveScale : 0
+        // 下雪天仅在原地站立吃草时轻微打哆嗦，行走时保持丝滑
+        let isWalking = (sheep.state == .wandering || sheep.state == .goingToBath || sheep.state == .angryCharge || sheep.state == .fightCharge)
+        let shiverX: CGFloat = (weatherKind == .snow && !isSleeping && !isWalking) ? sin(elapsedTime * 18.0 + CGFloat(sheep.id) * 1.7) * 0.6 * perspectiveScale : 0
         cg.translateBy(x: screenPos.x + shiverX, y: screenPos.y - verticalOffset)
         cg.scaleBy(x: s * sheep.squashX * breathScale, y: s * sheep.squashY / breathScale)
 

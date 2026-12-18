@@ -13,7 +13,7 @@ struct HomeView: View {
     @ObservedObject var ambientAudio: PastureAmbientAudioEngine
     @ObservedObject var lanBridge: LANBridgeServer
 
-    @AppStorage("pasture_tilt_parallax_enabled") private var tiltParallaxEnabled: Bool = true
+    @AppStorage("pasture_tilt_parallax_v2") private var tiltParallaxEnabled: Bool = false
     @State private var now = Date()
     @State private var showOpenFailedAlert = false
     @State private var showLANBridgeSheet = false

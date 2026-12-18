@@ -200,7 +200,18 @@ final class PastureHapticEngine {
 
 final class PastureMotionController {
     private let motionManager = CMMotionManager()
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "xiaoo.pasture.motion"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInteractive
+        return q
+    }()
     private var lastShakeTime: CFTimeInterval = 0
+    private var smoothedGX: CGFloat = 0
+    private var smoothedGY: CGFloat = 0
+    private var lastDispatchedGX: CGFloat = 0
+    private var lastDispatchedGY: CGFloat = 0
     private var isRunning = false
 
     var onShake: ((CGPoint) -> Void)?
@@ -210,23 +221,37 @@ final class PastureMotionController {
         guard !isRunning, motionManager.isDeviceMotionAvailable else { return }
         isRunning = true
         motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
-        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+        motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
             guard let self, let motion else { return }
 
-            // 1. 轻柔握持倾斜视差（gravity.x / gravity.y 映射到 -1...1）
-            let gx = CGFloat(max(-1.0, min(1.0, motion.gravity.x)))
-            // 正常竖屏握持时 gravity.y 约在 -0.65，偏离基准作为微倾俯仰偏移
-            let gyOffset = CGFloat(max(-1.0, min(1.0, (motion.gravity.y + 0.65) * 1.4)))
-            self.onTiltChanged?(gx, gyOffset)
+            // 1. 低通平滑 + 死区过滤握持微倾，杜绝传感器噪声引起前景/地形层抽搐
+            let rawGX = CGFloat(max(-1.0, min(1.0, motion.gravity.x)))
+            let rawGY = CGFloat(max(-1.0, min(1.0, (motion.gravity.y + 0.65) * 1.4)))
+            let alpha: CGFloat = 0.08
+            self.smoothedGX += (rawGX - self.smoothedGX) * alpha
+            self.smoothedGY += (rawGY - self.smoothedGY) * alpha
 
-            // 2. 摇一摇检测（瞬时用户加速度模长超过 1.45G 且间隔 > 0.7s）
+            if abs(self.smoothedGX - self.lastDispatchedGX) > 0.025 ||
+               abs(self.smoothedGY - self.lastDispatchedGY) > 0.025 {
+                let gxOut = self.smoothedGX
+                let gyOut = self.smoothedGY
+                self.lastDispatchedGX = gxOut
+                self.lastDispatchedGY = gyOut
+                DispatchQueue.main.async { [weak self] in
+                    self?.onTiltChanged?(gxOut, gyOut)
+                }
+            }
+
+            // 2. 摇一摇检测（瞬时用户加速度模长超过 1.85G 且间隔 > 0.7s）
             let ua = motion.userAcceleration
             let mag = sqrt(ua.x * ua.x + ua.y * ua.y + ua.z * ua.z)
             let now = CACurrentMediaTime()
-            if mag > 1.45 && (now - self.lastShakeTime) > 0.70 {
+            if mag > 1.85 && (now - self.lastShakeTime) > 0.70 {
                 self.lastShakeTime = now
                 let impulse = CGPoint(x: CGFloat(ua.x), y: CGFloat(-ua.y))
-                self.onShake?(impulse)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onShake?(impulse)
+                }
             }
         }
     }

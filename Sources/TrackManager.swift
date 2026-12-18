@@ -175,7 +175,6 @@ final class TrackManager: NSObject, ObservableObject {
     @Published var totalPointCount: Int = 0
     @Published var activeSessionDistanceMeters: Double = 0
     @Published var activeSessionPointCount: Int = 0
-    @Published var activeSessionElapsedSeconds: Int = 0
     @Published var isLiveActivityRunning: Bool = false
     @Published var statusToast: String?
 
@@ -220,7 +219,6 @@ final class TrackManager: NSObject, ObservableObject {
     private var hasAutoRequestedAlwaysAuth: Bool = false
     private var currentRunAccumulatedSeconds: TimeInterval = 0
     private var currentRunResumeDate: Date?
-    private var foregroundTimer: Timer?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     private var storageURL: URL {
@@ -242,7 +240,6 @@ final class TrackManager: NSObject, ObservableObject {
     }
 
     deinit {
-        foregroundTimer?.invalidate()
         for obs in lifecycleObservers {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -273,7 +270,6 @@ final class TrackManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.refreshElapsedSeconds()
             if self.recordingState != .stopped {
                 self.syncLockScreen(force: true)
             }
@@ -285,7 +281,6 @@ final class TrackManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.stopForegroundTimer()
             self.saveTracks(force: true)
             if self.recordingState == .recording {
                 self.configureBackgroundLocation(enabled: true)
@@ -302,11 +297,7 @@ final class TrackManager: NSObject, ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.authorizationStatus = self.locationManager.authorizationStatus
-            self.refreshElapsedSeconds()
-            if self.recordingState == .recording {
-                self.startForegroundTimer()
-                self.syncLockScreen(force: true)
-            } else if self.recordingState == .paused {
+            if self.recordingState != .stopped {
                 self.syncLockScreen(force: true)
             }
         }
@@ -411,7 +402,6 @@ final class TrackManager: NSObject, ObservableObject {
         currentRunResumeDate = Date()
         activeSessionDistanceMeters = 0
         activeSessionPointCount = 0
-        activeSessionElapsedSeconds = 0
         activeSessionID = nil
         lastRecordedLocation = nil
         recordingState = .recording
@@ -426,7 +416,6 @@ final class TrackManager: NSObject, ObservableObject {
             return
         }
 
-        startForegroundTimer()
         syncLockScreen(force: true)
         showToast("已开始记录轨迹（支持后台与锁屏）")
     }
@@ -439,10 +428,8 @@ final class TrackManager: NSObject, ObservableObject {
             currentRunAccumulatedSeconds += max(0, Date().timeIntervalSince(resumeDate))
             currentRunResumeDate = nil
         }
-        activeSessionElapsedSeconds = Int(currentRunAccumulatedSeconds.rounded(.down))
         recordingState = .paused
 
-        stopForegroundTimer()
         locationManager.stopUpdatingLocation()
         locationManager.stopMonitoringSignificantLocationChanges()
         configureBackgroundLocation(enabled: false)
@@ -477,9 +464,6 @@ final class TrackManager: NSObject, ObservableObject {
             locationManager.requestWhenInUseAuthorization()
         }
 
-        if UIApplication.shared.applicationState == .active {
-            startForegroundTimer()
-        }
         syncLockScreen(force: true)
 
         if !fromLockScreen {
@@ -495,11 +479,9 @@ final class TrackManager: NSObject, ObservableObject {
             currentRunAccumulatedSeconds += max(0, Date().timeIntervalSince(resumeDate))
             currentRunResumeDate = nil
         }
-        activeSessionElapsedSeconds = Int(currentRunAccumulatedSeconds.rounded(.down))
         let finalState = makeLockScreenState(isPaused: true)
 
         recordingState = .stopped
-        stopForegroundTimer()
         locationManager.stopUpdatingLocation()
         locationManager.stopMonitoringSignificantLocationChanges()
         configureBackgroundLocation(enabled: false)
@@ -540,7 +522,6 @@ final class TrackManager: NSObject, ObservableObject {
         } else {
             currentRunResumeDate = nil
         }
-        activeSessionElapsedSeconds = 0
         rebuildHeatmap()
         saveTracks(force: true)
         if recordingState != .stopped {
@@ -608,9 +589,6 @@ final class TrackManager: NSObject, ObservableObject {
         if locationManager.authorizationStatus == .authorizedAlways {
             locationManager.startMonitoringSignificantLocationChanges()
         }
-        if UIApplication.shared.applicationState == .active {
-            startForegroundTimer()
-        }
         syncLockScreen(force: true)
     }
 
@@ -630,23 +608,12 @@ final class TrackManager: NSObject, ObservableObject {
         }
     }
 
-    private func startForegroundTimer() {
-        stopForegroundTimer()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.refreshElapsedSeconds()
+    func currentElapsedSeconds(at now: Date = Date()) -> Int {
+        if recordingState == .recording, let resumeDate = currentRunResumeDate {
+            let elapsed = currentRunAccumulatedSeconds + max(0, now.timeIntervalSince(resumeDate))
+            return Int(elapsed.rounded(.down))
         }
-        RunLoop.main.add(timer, forMode: .common)
-        foregroundTimer = timer
-    }
-
-    private func stopForegroundTimer() {
-        foregroundTimer?.invalidate()
-        foregroundTimer = nil
-    }
-
-    private func refreshElapsedSeconds() {
-        let elapsed = currentElapsedInterval()
-        activeSessionElapsedSeconds = Int(elapsed.rounded(.down))
+        return Int(currentRunAccumulatedSeconds.rounded(.down))
     }
 
     private func currentElapsedInterval() -> TimeInterval {
@@ -708,7 +675,6 @@ final class TrackManager: NSObject, ObservableObject {
 
         activeSessionDistanceMeters += deltaDistance
         activeSessionPointCount += 1
-        refreshElapsedSeconds()
         lastRecordedLocation = loc
         rebuildHeatmap()
         saveTracks(force: false)

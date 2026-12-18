@@ -21,10 +21,6 @@ struct TrackView: View {
         TrackMetricsFormatter.formatDistance(trackManager.activeSessionDistanceMeters)
     }
 
-    private var formattedSessionDuration: String {
-        TrackMetricsFormatter.formatDuration(trackManager.activeSessionElapsedSeconds)
-    }
-
     private var statusDotColor: Color {
         switch trackManager.recordingState {
         case .recording: return Color.green
@@ -157,9 +153,11 @@ struct TrackView: View {
                     Text(formattedSessionDistance)
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.white)
-                    Text("· \(formattedSessionDuration)")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.85))
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        Text("· \(TrackMetricsFormatter.formatDuration(trackManager.currentElapsedSeconds(at: context.date)))")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.85))
+                    }
                     Text("· 总 \(formattedTotalDistance)")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Color.white.opacity(0.6))
