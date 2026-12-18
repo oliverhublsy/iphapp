@@ -10,7 +10,7 @@ enum AppTab: Hashable {
 struct ContentView: View {
     @StateObject private var bluetoothManager = BluetoothManager()
     @StateObject private var weatherManager = WeatherManager()
-    @StateObject private var trackManager = TrackManager()
+    @ObservedObject private var trackManager = TrackManager.shared
     @StateObject private var roadManager = MinimalRoadNetworkManager()
     @StateObject private var ambientAudio = PastureAmbientAudioEngine()
     @StateObject private var lanBridge = LANBridgeServer()

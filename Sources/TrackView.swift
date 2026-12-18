@@ -1,8 +1,9 @@
+import CoreLocation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 轨迹 Tab：承载暗黑个人足迹热力图 / 极简矢量路网与全部轨迹控制工具
+/// 轨迹 Tab：承载暗黑个人足迹热力图 / 极简矢量路网与全部轨迹控制工具（支持后台/锁屏持续记录）
 struct TrackView: View {
     @ObservedObject var trackManager: TrackManager
     @ObservedObject var roadManager: MinimalRoadNetworkManager
@@ -12,12 +13,24 @@ struct TrackView: View {
     @State private var showGPXImporter = false
     @State private var showClearConfirm = false
 
-    private var formattedDistance: String {
-        let km = trackManager.totalDistanceMeters / 1000.0
-        if km < 1.0 {
-            return "\(Int(trackManager.totalDistanceMeters)) m"
+    private var formattedTotalDistance: String {
+        TrackMetricsFormatter.formatDistance(trackManager.totalDistanceMeters)
+    }
+
+    private var formattedSessionDistance: String {
+        TrackMetricsFormatter.formatDistance(trackManager.activeSessionDistanceMeters)
+    }
+
+    private var formattedSessionDuration: String {
+        TrackMetricsFormatter.formatDuration(trackManager.activeSessionElapsedSeconds)
+    }
+
+    private var statusDotColor: Color {
+        switch trackManager.recordingState {
+        case .recording: return Color.green
+        case .paused: return Color.orange
+        case .stopped: return Color.gray
         }
-        return String(format: "%.2f km", km)
     }
 
     private var gpxContentTypes: [UTType] {
@@ -31,15 +44,20 @@ struct TrackView: View {
     var body: some View {
         ZStack {
             // 顶部信息条 + 底部悬浮工具胶囊（中间区域完全透传给底层地图拖动与缩放）
-            VStack(spacing: 0) {
+            VStack(spacing: 8) {
                 topStatusBar
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
 
+                if !isFullscreen && trackManager.authorizationStatus != .authorizedAlways {
+                    backgroundPermissionBanner
+                        .padding(.horizontal, 14)
+                }
+
                 Spacer()
 
                 bottomToolDock
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.bottom, isFullscreen ? 16 : 14)
             }
 
@@ -125,14 +143,28 @@ struct TrackView: View {
         HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(trackManager.isRecording ? Color.green : Color.gray)
+                    .fill(statusDotColor)
                     .frame(width: 7, height: 7)
-                Text(formattedDistance)
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                Text("· \(trackManager.totalPointCount) 点")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.65))
+
+                if trackManager.isStopped {
+                    Text(formattedTotalDistance)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    Text("· \(trackManager.totalPointCount) 点")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.65))
+                } else {
+                    Text(formattedSessionDistance)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    Text("· \(formattedSessionDuration)")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.85))
+                    Text("· 总 \(formattedTotalDistance)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
@@ -169,15 +201,64 @@ struct TrackView: View {
         }
     }
 
-    // MARK: - 底部悬浮工具胶囊
+    // MARK: - 后台/锁屏「始终」定位权限快捷提示条
+    private var backgroundPermissionBanner: some View {
+        let isDenied = (trackManager.authorizationStatus == .denied || trackManager.authorizationStatus == .restricted)
+        return HStack {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                trackManager.requestAlwaysPermissionOrOpenSettings()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isDenied ? "exclamationmark.triangle.fill" : "location.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isDenied ? Color.red : Color.orange)
+                    Text(isDenied
+                         ? "定位权限未开启 · 点此前往设置"
+                         : "锁屏后台记录建议开启「始终」定位 · 点此设置")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule().stroke((isDenied ? Color.red : Color.orange).opacity(0.35), lineWidth: 0.8)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+        }
+    }
+
+    // MARK: - 底部悬浮工具胶囊（支持开始 / 暂停 / 继续 / 停止）
     private var bottomToolDock: some View {
-        HStack(spacing: 2) {
-            mapToolButton(
-                icon: trackManager.isRecording ? "pause.fill" : "record.circle",
-                label: trackManager.isRecording ? "记录中" : "已暂停",
-                tint: trackManager.isRecording ? .green : .white
-            ) {
-                trackManager.toggleRecording()
+        HStack(spacing: 1) {
+            switch trackManager.recordingState {
+            case .recording:
+                mapToolButton(icon: "pause.fill", label: "暂停", tint: .orange) {
+                    trackManager.pauseRecording()
+                }
+                mapToolButton(icon: "stop.fill", label: "停止", tint: .red) {
+                    trackManager.stopRecording()
+                }
+            case .paused:
+                mapToolButton(icon: "play.fill", label: "继续", tint: .green) {
+                    trackManager.resumeRecording()
+                }
+                mapToolButton(icon: "stop.fill", label: "停止", tint: .red) {
+                    trackManager.stopRecording()
+                }
+            case .stopped:
+                mapToolButton(icon: "record.circle", label: "开始", tint: .green) {
+                    trackManager.startNewRecordingSession()
+                }
             }
 
             mapToolButton(icon: "location.fill", label: "位置", tint: BLEPalette.accentBlue) {
@@ -212,7 +293,7 @@ struct TrackView: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial)
         .clipShape(Capsule())
@@ -229,15 +310,15 @@ struct TrackView: View {
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
                 Text(label)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.85))
                     .lineLimit(1)
             }
-            .frame(minWidth: 50, minHeight: 42)
-            .padding(.horizontal, 4)
+            .frame(minWidth: 42, minHeight: 42)
+            .padding(.horizontal, 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
