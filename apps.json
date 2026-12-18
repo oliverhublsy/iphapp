@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.34",
+          "buildVersion": "34",
+          "date": "2026-12-18T16:52:59Z",
+          "localizedDescription": "修复小羊走路抽搐恢复丝滑动画，灵动岛改用小羊图标并精简锁屏卡片",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-34/HelloiPhone.ipa",
+          "size": 1755375,
+          "sha256": "5e054b9c6354ff57053e76a4c5e2b85cd1f0c05f714d6a12eeda8214810f8a73",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.32",
           "buildVersion": "32",
           "date": "2026-12-18T16:26:04Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-25/HelloiPhone.ipa",
           "size": 896158,
           "sha256": "6c165516709a0e0a4d1a0799155d2b29a12bf1b28db70b7fc67d586f9c0e1b59",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.24",
-          "buildVersion": "24",
-          "date": "2026-12-15T02:32:00Z",
-          "localizedDescription": "Update icon to O, add weather-synced black-ball sheepdog pasture, cross-channel BLE sender, packet editor, and full backup",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-24/HelloiPhone.ipa",
-          "size": 886674,
-          "sha256": "1c18dbb75d38c498f6144c3b1d32a36e5c85aacc504d5b466aa0be726c384d08",
           "minOSVersion": "17.0"
         }
       ],
