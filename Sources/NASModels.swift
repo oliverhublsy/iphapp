@@ -41,6 +41,7 @@ struct NASSystemStatus: Codable {
     let hostname: String
     let ip: String
     let port: Int
+    let public_url: String?
     let uptime_seconds: Int
     let cpu_percent: Double
     let cpu_temp_c: Double

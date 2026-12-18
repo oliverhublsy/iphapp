@@ -41,15 +41,27 @@ final class NASClient: ObservableObject {
     @Published var status: NASSystemStatus?
     @Published var lastError: String?
 
+    static let publicDomainURL = "https://nas.op0527.asia"
+    static let lanDefaultURL = "http://192.168.0.25:8090"
+    static let mdnsDefaultURL = "http://orangepizero3.local:8090"
+
     private static let urlKey = "xiaoo_nas_server_url_v1"
     private static let tokenKey = "xiaoo_nas_token_v1"
+    private static let migratedDomainKey = "xiaoo_nas_migrated_public_domain_v1"
 
     private let session: URLSession
 
     init() {
-        let savedURL = UserDefaults.standard.string(forKey: Self.urlKey) ?? "http://192.168.0.25:8090"
+        var initialURL = UserDefaults.standard.string(forKey: Self.urlKey) ?? Self.publicDomainURL
+        if !UserDefaults.standard.bool(forKey: Self.migratedDomainKey) {
+            UserDefaults.standard.set(true, forKey: Self.migratedDomainKey)
+            if initialURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || initialURL == Self.lanDefaultURL {
+                initialURL = Self.publicDomainURL
+                UserDefaults.standard.set(initialURL, forKey: Self.urlKey)
+            }
+        }
         let savedToken = UserDefaults.standard.string(forKey: Self.tokenKey) ?? ""
-        self.serverURL = savedURL
+        self.serverURL = initialURL
         self.token = savedToken
         self.isAuthenticated = !savedToken.isEmpty
 

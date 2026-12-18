@@ -118,7 +118,7 @@ struct NASRootView: View {
                     Text("服务器地址")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(BLEPalette.labelGray)
-                    TextField("http://192.168.0.25:8090", text: $nasClient.serverURL)
+                    TextField(NASClient.publicDomainURL, text: $nasClient.serverURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -128,8 +128,17 @@ struct NASRootView: View {
                         .foregroundStyle(.white)
 
                     HStack(spacing: 8) {
+                        Button("公网域名") {
+                            nasClient.serverURL = NASClient.publicDomainURL
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Capsule())
+
                         Button("局域网 IP") {
-                            nasClient.serverURL = "http://192.168.0.25:8090"
+                            nasClient.serverURL = NASClient.lanDefaultURL
                         }
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 10)
@@ -138,7 +147,7 @@ struct NASRootView: View {
                         .clipShape(Capsule())
 
                         Button("mDNS 域名") {
-                            nasClient.serverURL = "http://orangepizero3.local:8090"
+                            nasClient.serverURL = NASClient.mdnsDefaultURL
                         }
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 10)
@@ -1481,12 +1490,18 @@ private struct NASSettingsSheet: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    Button("设为永久公网域名 (nas.op0527.asia)") {
+                        nasClient.serverURL = NASClient.publicDomainURL
+                    }
                     Button("设为局域网默认 (192.168.0.25:8090)") {
-                        nasClient.serverURL = "http://192.168.0.25:8090"
+                        nasClient.serverURL = NASClient.lanDefaultURL
                     }
                     Button("设为 mDNS (orangepizero3.local:8090)") {
-                        nasClient.serverURL = "http://orangepizero3.local:8090"
+                        nasClient.serverURL = NASClient.mdnsDefaultURL
                     }
+                    Text("提示：公网域名支持 4G/5G 远程访问；单次上传超过 100MB 的手机长视频建议回家切回局域网 IP 备份。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("相册备份选项") {

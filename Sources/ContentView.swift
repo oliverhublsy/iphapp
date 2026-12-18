@@ -85,6 +85,11 @@ struct ContentView: View {
                 isTrackFullscreen = false
             }
         }
+        .onOpenURL { url in
+            if url.scheme == "xiaoo" && url.host == "track" {
+                selectedTab = .track
+            }
+        }
     }
 }
 

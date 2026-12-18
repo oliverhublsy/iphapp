@@ -58,6 +58,7 @@ private final class SheepAgent {
     var pos: CGPoint
     var vel: CGPoint = .zero
     var facingAngle: CGFloat = 0
+    var facingLeft: Bool = false
     var targetPos: CGPoint? = nil
 
     var state: SheepState = .wandering
@@ -96,6 +97,7 @@ private final class SheepAgent {
         self.baseScale = baseScale
         self.woolTint = woolTint
         self.facingAngle = CGFloat.random(in: 0...(CGFloat.pi * 2))
+        self.facingLeft = cos(self.facingAngle) < 0
         self.breathPhase = CGFloat.random(in: 0...(CGFloat.pi * 2))
         self.walkPhase = CGFloat.random(in: 0...(CGFloat.pi * 2))
         self.hunger = CGFloat.random(in: 0.15...0.55)
@@ -1591,19 +1593,44 @@ final class SheepPastureStageView: UIView {
         spawnParticle(.angerMark, at: CGPoint(x: b.pos.x, y: b.pos.y - 22 * b.baseScale), count: 1)
     }
 
-    private func nearestTreeShelterPoint(for pos: CGPoint, in size: CGSize) -> CGPoint? {
+    private func nearestTreeShelter(for sheep: SheepAgent, in size: CGSize) -> (treeCenter: CGPoint, treeRadius: CGFloat, targetPoint: CGPoint)? {
         guard !trees.isEmpty else { return nil }
-        let closest = trees.min { a, b in
+        let sorted = trees.sorted { a, b in
             let pa = treeWorldCenter(for: a, in: size)
             let pb = treeWorldCenter(for: b, in: size)
-            return hypot(pa.x - pos.x, pa.y - pos.y) < hypot(pb.x - pos.x, pb.y - pos.y)
+            return hypot(pa.x - sheep.pos.x, pa.y - sheep.pos.y) < hypot(pb.x - sheep.pos.x, pb.y - sheep.pos.y)
         }
-        guard let tree = closest else { return nil }
-        let center = treeWorldCenter(for: tree, in: size)
-        return CGPoint(
-            x: center.x + CGFloat.random(in: -tree.radius * 0.55...tree.radius * 0.55),
-            y: center.y + tree.radius * 0.28 + CGFloat.random(in: -6...10)
+        let nearby = sorted.filter { tree in
+            let c = treeWorldCenter(for: tree, in: size)
+            return hypot(c.x - sheep.pos.x, c.y - sheep.pos.y) <= 260.0
+        }
+        let chosen: PastureTree
+        if nearby.count >= 2 {
+            chosen = nearby[sheep.id % min(2, nearby.count)]
+        } else if let nearest = sorted.first {
+            let nc = treeWorldCenter(for: nearest, in: size)
+            guard hypot(nc.x - sheep.pos.x, nc.y - sheep.pos.y) <= 380.0 else { return nil }
+            chosen = nearest
+        } else {
+            return nil
+        }
+
+        let center = treeWorldCenter(for: chosen, in: size)
+        let area = playableBounds(in: size)
+        let slotAngle = CGFloat(sheep.id) * 1.37 + 0.45
+        let ringR = chosen.radius * CGFloat.random(in: 0.55...0.95)
+        var pt = CGPoint(
+            x: min(max(center.x + cos(slotAngle) * ringR, area.minX), area.maxX),
+            y: min(max(center.y + max(4.0, sin(slotAngle) * ringR * 0.55 + chosen.radius * 0.28), area.minY), area.maxY)
         )
+        if isInStream(pt, in: size, margin: 10) {
+            let streamX = streamCenterX(at: pt.y, in: size)
+            let safeOffset = streamHalfWidth(in: size) + 14.0
+            pt.x = (center.x >= streamX)
+                ? min(area.maxX, streamX + safeOffset)
+                : max(area.minX, streamX - safeOffset)
+        }
+        return (center, chosen.radius, pt)
     }
 
     private func chooseNextAutonomousState(for sheep: SheepAgent) {
@@ -1611,18 +1638,19 @@ final class SheepPastureStageView: UIView {
         sheep.stateTimer = 0
         sheep.fightPartnerID = nil
 
-        // 0. 雨天 / 雷暴专属行为：优先跑到最近树冠底下躲雨避湿！
+        // 0. 雨天 / 雷暴专属行为：就近分散到树冠底下躲雨避湿（避免扎堆朝顶部冲）
         if (weatherKind == .rain || weatherKind == .thunderstorm),
-           let shelter = nearestTreeShelterPoint(for: sheep.pos, in: size) {
-            let distToShelter = hypot(shelter.x - sheep.pos.x, shelter.y - sheep.pos.y)
-            if distToShelter > 32 && CGFloat.random(in: 0...1) < 0.72 {
-                sheep.state = .wandering
-                sheep.targetPos = shelter
-                sheep.stateDuration = 7.0
+           let shelter = nearestTreeShelter(for: sheep, in: size) {
+            let distToTreeCenter = hypot(shelter.treeCenter.x - sheep.pos.x, shelter.treeCenter.y - sheep.pos.y)
+            let shelterRadius = max(58.0, shelter.treeRadius + 32.0)
+            if distToTreeCenter <= shelterRadius && !isInStream(sheep.pos, in: size, margin: 6) {
+                sheep.state = CGFloat.random(in: 0...1) < 0.65 ? .sleeping : .grazing
+                sheep.stateDuration = CGFloat.random(in: 7.0...12.0)
                 return
-            } else if distToShelter <= 36 && !isInStream(sheep.pos, in: size, margin: 6) {
-                sheep.state = CGFloat.random(in: 0...1) < 0.68 ? .sleeping : .grazing
-                sheep.stateDuration = CGFloat.random(in: 6.5...11.0)
+            } else if distToTreeCenter > shelterRadius && CGFloat.random(in: 0...1) < 0.48 {
+                sheep.state = .wandering
+                sheep.targetPos = shelter.targetPoint
+                sheep.stateDuration = 7.0
                 return
             }
         }
@@ -2816,8 +2844,13 @@ final class SheepPastureStageView: UIView {
     private func drawSheep(_ sheep: SheepAgent, at screenPos: CGPoint, perspectiveScale: CGFloat, in cg: CGContext) {
         let s = sheep.baseScale * perspectiveScale
         let visualAngle = sheep.facingAngle + yawRadians
-        let facingLeft = cos(visualAngle) < 0
-        let dirSign: CGFloat = facingLeft ? -1.0 : 1.0
+        let cosVal = cos(visualAngle)
+        if cosVal < -0.22 {
+            sheep.facingLeft = true
+        } else if cosVal > 0.22 {
+            sheep.facingLeft = false
+        }
+        let dirSign: CGFloat = sheep.facingLeft ? -1.0 : 1.0
         let isSleeping = (sheep.state == .sleeping)
         let isBathing = (sheep.state == .bathing)
 
