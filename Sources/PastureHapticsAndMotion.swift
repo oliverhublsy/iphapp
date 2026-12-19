@@ -242,11 +242,11 @@ final class PastureMotionController {
                 }
             }
 
-            // 2. 摇一摇检测（瞬时用户加速度模长超过 1.85G 且间隔 > 0.7s）
+            // 2. 摇一摇检测（瞬时用户加速度模长超过 1.65G 且间隔 > 0.7s）
             let ua = motion.userAcceleration
             let mag = sqrt(ua.x * ua.x + ua.y * ua.y + ua.z * ua.z)
             let now = CACurrentMediaTime()
-            if mag > 1.85 && (now - self.lastShakeTime) > 0.70 {
+            if mag > 1.65 && (now - self.lastShakeTime) > 0.70 {
                 self.lastShakeTime = now
                 let impulse = CGPoint(x: CGFloat(ua.x), y: CGFloat(-ua.y))
                 DispatchQueue.main.async { [weak self] in

@@ -130,6 +130,45 @@ private struct PastureTree {
     var growProgress: CGFloat = 1.0
     var tapCount: Int = 0
     var lastTapTime: CFTimeInterval = 0
+    var snowCoverage: CGFloat = 0.0   // 树冠积雪厚度（0.0 ~ 1.0），摇晃/轻点会抖落并缓缓重新积攒
+}
+
+private struct SnowGroundPatch {
+    let normalizedPos: CGPoint
+    let rx: CGFloat
+    let ry: CGFloat
+    let rotation: CGFloat
+    let threshold: CGFloat
+}
+
+private struct FallingSnowClump {
+    var pos: CGPoint          // 地面世界坐标
+    var altitude: CGFloat     // 离地高度
+    var vel: CGPoint          // 水平飘落速度
+    var velZ: CGFloat         // 垂直速度
+    let radius: CGFloat
+}
+
+private struct FallenSnowPile {
+    let pos: CGPoint
+    let radius: CGFloat
+    var age: CGFloat = 0
+    let holdDuration: CGFloat
+    let meltDuration: CGFloat
+    let seed: CGFloat
+}
+
+private struct PastureSnowman {
+    let id = UUID()
+    let pos: CGPoint
+    let scale: CGFloat
+    let scarfColor: UIColor
+    let hasTopHat: Bool
+    let facingRight: Bool
+    var buildProgress: CGFloat = 0.0
+    var meltProgress: CGFloat = 0.0
+    var swayAngle: CGFloat = 0
+    var swayVel: CGFloat = 0
 }
 
 private struct WeatherDrop {
@@ -163,6 +202,7 @@ private enum ParticleKind {
     case ripple
     case shockwave
     case dust
+    case snowPuff
 }
 
 private struct PastureParticle {
@@ -257,6 +297,14 @@ final class SheepPastureStageView: UIView {
     private var weatherDrops: [WeatherDrop] = []
     private var lightningAlpha: CGFloat = 0
     private var nextLightningTimer: CGFloat = 4.0
+
+    // 冬季积雪生态系统（草场渐进积雪 / 树冠抖落雪块 / 地面滞留融化雪堆 / 长时积雪自动出现雪人）
+    private var groundSnowDepth: CGFloat = 0.0
+    private var snowPatches: [SnowGroundPatch] = []
+    private var fallingSnowClumps: [FallingSnowClump] = []
+    private var fallenSnowPiles: [FallenSnowPile] = []
+    private var snowmen: [PastureSnowman] = []
+    private var snowmanSpawnCooldown: CGFloat = 18.0
 
     // 触摸交互状态（无手图形，直接以触摸点代表用户的手）
     private var activeTouchID: ObjectIdentifier?
@@ -585,6 +633,40 @@ final class SheepPastureStageView: UIView {
             PastureCloud(x: 420, yRatio: 0.56, scale: 0.92, speed: 6.2),
             PastureCloud(x: 160, yRatio: 0.76, scale: 0.84, speed: 4.8)
         ]
+
+        setupSnowPatches()
+    }
+
+    private func setupSnowPatches() {
+        let specs: [(x: CGFloat, y: CGFloat, rx: CGFloat, ry: CGFloat, rot: CGFloat, thr: CGFloat)] = [
+            (0.08, 0.14, 78, 52, -0.18, 0.04),
+            (0.36, 0.12, 86, 56, 0.12, 0.07),
+            (0.62, 0.14, 92, 58, -0.09, 0.10),
+            (0.89, 0.16, 84, 54, 0.22, 0.06),
+            (0.42, 0.28, 76, 48, 0.08, 0.14),
+            (0.76, 0.30, 88, 58, -0.15, 0.18),
+            (0.07, 0.38, 62, 44, 0.16, 0.21),
+            (0.50, 0.43, 96, 62, -0.12, 0.24),
+            (0.88, 0.46, 82, 55, 0.19, 0.28),
+            (0.34, 0.56, 78, 50, 0.24, 0.31),
+            (0.61, 0.59, 90, 56, -0.14, 0.35),
+            (0.08, 0.64, 68, 48, -0.20, 0.38),
+            (0.85, 0.68, 94, 62, 0.10, 0.41),
+            (0.45, 0.74, 86, 54, -0.08, 0.44),
+            (0.72, 0.80, 92, 58, 0.15, 0.47),
+            (0.28, 0.85, 76, 48, -0.16, 0.50),
+            (0.90, 0.88, 84, 52, 0.11, 0.53),
+            (0.52, 0.90, 88, 56, -0.05, 0.55)
+        ]
+        snowPatches = specs.map {
+            SnowGroundPatch(
+                normalizedPos: CGPoint(x: $0.x, y: $0.y),
+                rx: $0.rx,
+                ry: $0.ry,
+                rotation: $0.rot,
+                threshold: $0.thr
+            )
+        }
     }
 
     private func spawnInitialBlackBall(in size: CGSize) {
@@ -687,6 +769,15 @@ final class SheepPastureStageView: UIView {
                     phase: CGFloat.random(in: 0...(CGFloat.pi * 2))
                 ))
             }
+            if groundSnowDepth < 0.12 {
+                groundSnowDepth = 0.12
+            }
+            for i in trees.indices where trees[i].snowCoverage < 0.45 {
+                trees[i].snowCoverage = CGFloat.random(in: 0.55...0.85)
+            }
+            if snowmen.isEmpty {
+                snowmanSpawnCooldown = 16.0
+            }
         default:
             break
         }
@@ -777,6 +868,7 @@ final class SheepPastureStageView: UIView {
         updateSheepAI(dt: dt)
         updateBlackBallAI(dt: dt)
         updateWeather(dt: dt)
+        updateSnowSystem(dt: dt)
         updateParticles(dt: dt)
 
         if screenShakeAmount > 0.05 {
@@ -875,7 +967,195 @@ final class SheepPastureStageView: UIView {
             trees[i].swayVel += (nx >= 0 ? 1.0 : -1.0) * CGFloat.random(in: 7.0...11.5)
             let center = treeWorldCenter(for: trees[i], in: size)
             spawnParticle(trees[i].isSakura ? .sakuraPetal : .leaf, at: center, count: 6)
+            shedSnowFromTree(at: i, impulseX: nx, impulseY: ny, fractionRange: 0.65...0.92)
         }
+
+        for i in snowmen.indices {
+            snowmen[i].swayVel += (nx >= 0 ? 1.0 : -1.0) * CGFloat.random(in: 5.5...8.5)
+            spawnParticle(.snowPuff, at: CGPoint(x: snowmen[i].pos.x, y: snowmen[i].pos.y - 18 * snowmen[i].scale), count: 3)
+        }
+    }
+
+    // MARK: - 冬季积雪生态系统更新（草场积雪 / 树冠抖雪 / 地面滞留雪堆 / 自动堆雪人）
+    private func updateSnowSystem(dt: CGFloat) {
+        let size = activeWorldSize()
+        let area = playableBounds(in: size)
+
+        if weatherKind == .snow {
+            groundSnowDepth = min(1.0, groundSnowDepth + dt * 0.014)
+            for i in trees.indices {
+                trees[i].snowCoverage = min(1.0, trees[i].snowCoverage + dt * 0.032)
+            }
+        } else {
+            groundSnowDepth = max(0.0, groundSnowDepth - dt * 0.045)
+            for i in trees.indices {
+                trees[i].snowCoverage = max(0.0, trees[i].snowCoverage - dt * 0.05)
+            }
+        }
+
+        // 1. 更新空中掉落的雪块，落地后化作滞留雪堆（落入小溪则溅起水花融化）
+        if !fallingSnowClumps.isEmpty {
+            var remaining: [FallingSnowClump] = []
+            remaining.reserveCapacity(fallingSnowClumps.count)
+            for var clump in fallingSnowClumps {
+                clump.pos.x += clump.vel.x * dt
+                clump.pos.y += clump.vel.y * dt
+                clump.velZ -= 360.0 * dt
+                clump.altitude += clump.velZ * dt
+
+                if clump.altitude <= 0 {
+                    if isInStream(clump.pos, in: size, margin: 2) {
+                        spawnParticle(.waterSplash, at: clump.pos, count: 4)
+                        spawnParticle(.ripple, at: clump.pos, count: 1)
+                    } else {
+                        let clampedPos = CGPoint(
+                            x: min(max(clump.pos.x, area.minX), area.maxX),
+                            y: min(max(clump.pos.y, area.minY), area.maxY)
+                        )
+                        spawnParticle(.snowPuff, at: clampedPos, count: 2)
+                        let hold: CGFloat = (weatherKind == .snow)
+                            ? CGFloat.random(in: 24.0...40.0)
+                            : CGFloat.random(in: 12.0...20.0)
+                        fallenSnowPiles.append(FallenSnowPile(
+                            pos: clampedPos,
+                            radius: clump.radius * CGFloat.random(in: 1.15...1.45),
+                            age: 0,
+                            holdDuration: hold,
+                            meltDuration: 6.5,
+                            seed: CGFloat.random(in: 0...10)
+                        ))
+                        if fallenSnowPiles.count > 65 {
+                            fallenSnowPiles.removeFirst(fallenSnowPiles.count - 65)
+                        }
+                    }
+                } else {
+                    remaining.append(clump)
+                }
+            }
+            fallingSnowClumps = remaining
+        }
+
+        // 2. 地面滞留雪堆缓慢融化
+        if !fallenSnowPiles.isEmpty {
+            let ageRate: CGFloat = (weatherKind == .snow) ? 1.0 : 2.2
+            for i in fallenSnowPiles.indices {
+                fallenSnowPiles[i].age += dt * ageRate
+            }
+            fallenSnowPiles.removeAll { $0.age >= ($0.holdDuration + $0.meltDuration) }
+        }
+
+        // 3. 长时间积雪后在空草地逐渐出现雪人；放晴后缓缓融化
+        for i in snowmen.indices {
+            let acc = -90.0 * snowmen[i].swayAngle - 7.0 * snowmen[i].swayVel
+            snowmen[i].swayVel += acc * dt
+            snowmen[i].swayAngle += snowmen[i].swayVel * dt
+            if abs(snowmen[i].swayAngle) < 0.001 && abs(snowmen[i].swayVel) < 0.001 {
+                snowmen[i].swayAngle = 0
+                snowmen[i].swayVel = 0
+            }
+
+            if weatherKind == .snow {
+                snowmen[i].buildProgress = min(1.0, snowmen[i].buildProgress + dt * 0.45)
+                snowmen[i].meltProgress = max(0.0, snowmen[i].meltProgress - dt * 0.25)
+            } else {
+                snowmen[i].meltProgress = min(1.0, snowmen[i].meltProgress + dt * 0.08)
+            }
+        }
+        snowmen.removeAll { $0.meltProgress >= 1.0 }
+
+        if weatherKind == .snow && groundSnowDepth >= 0.36 && snowmen.count < 4 {
+            snowmanSpawnCooldown -= dt
+            if snowmanSpawnCooldown <= 0 {
+                spawnSnowman(in: size)
+                snowmanSpawnCooldown = CGFloat.random(in: 18.0...28.0)
+            }
+        }
+    }
+
+    private func shedSnowFromTree(
+        at index: Int,
+        impulseX: CGFloat,
+        impulseY: CGFloat,
+        fractionRange: ClosedRange<CGFloat>
+    ) {
+        guard trees.indices.contains(index) else { return }
+        let coverage = trees[index].snowCoverage
+        guard coverage > 0.12 else { return }
+
+        let size = activeWorldSize()
+        let tree = trees[index]
+        let center = treeWorldCenter(for: tree, in: size)
+        let shed = coverage * CGFloat.random(in: fractionRange)
+        trees[index].snowCoverage = max(0.0, coverage - shed)
+
+        let desiredCount = max(3, Int((shed * 8.0).rounded()))
+        let availableSlots = max(0, 45 - fallingSnowClumps.count)
+        let spawnCount = min(desiredCount, availableSlots)
+
+        for _ in 0..<spawnCount {
+            let offsetX = CGFloat.random(in: -tree.radius * 0.65...tree.radius * 0.65)
+            let offsetY = CGFloat.random(in: -tree.radius * 0.28...tree.radius * 0.28)
+            let startPos = CGPoint(x: center.x + offsetX, y: center.y + offsetY)
+            fallingSnowClumps.append(FallingSnowClump(
+                pos: startPos,
+                altitude: tree.radius * CGFloat.random(in: 0.75...1.25),
+                vel: CGPoint(
+                    x: impulseX * CGFloat.random(in: 18...52) + CGFloat.random(in: -22...22),
+                    y: impulseY * CGFloat.random(in: 10...30) + CGFloat.random(in: 8...26)
+                ),
+                velZ: CGFloat.random(in: 25...85),
+                radius: CGFloat.random(in: 4.5...8.2)
+            ))
+        }
+
+        spawnParticle(.snowPuff, at: CGPoint(x: center.x, y: center.y - tree.radius * 0.35), count: 5)
+        if weatherKind == .snow {
+            groundSnowDepth = min(1.0, groundSnowDepth + shed * 0.018)
+        }
+    }
+
+    private func spawnSnowman(in size: CGSize) {
+        let meadow = coreMeadowRect(in: size).insetBy(dx: 42, dy: 42)
+        guard meadow.width > 80, meadow.height > 80 else { return }
+
+        var chosenPos: CGPoint?
+        for _ in 0..<24 {
+            let candidate = CGPoint(
+                x: CGFloat.random(in: meadow.minX...meadow.maxX),
+                y: CGFloat.random(in: meadow.minY...meadow.maxY)
+            )
+            if isInStream(candidate, in: size, margin: 28) { continue }
+            let nearTree = trees.contains { tree in
+                let tc = treeWorldCenter(for: tree, in: size)
+                return hypot(candidate.x - tc.x, candidate.y - tc.y) < (tree.radius + 36)
+            }
+            if nearTree { continue }
+            let nearSnowman = snowmen.contains { sm in
+                hypot(candidate.x - sm.pos.x, candidate.y - sm.pos.y) < 90
+            }
+            if nearSnowman { continue }
+            chosenPos = candidate
+            break
+        }
+
+        guard let pos = chosenPos else { return }
+        let scarfPalette: [UIColor] = [
+            UIColor(red: 0.90, green: 0.25, blue: 0.28, alpha: 1),
+            UIColor(red: 0.24, green: 0.62, blue: 0.95, alpha: 1),
+            UIColor(red: 0.95, green: 0.72, blue: 0.20, alpha: 1),
+            UIColor(red: 0.22, green: 0.70, blue: 0.44, alpha: 1)
+        ]
+        let snowman = PastureSnowman(
+            pos: pos,
+            scale: CGFloat.random(in: 0.88...1.12),
+            scarfColor: scarfPalette.randomElement() ?? .red,
+            hasTopHat: Bool.random(),
+            facingRight: Bool.random(),
+            buildProgress: 0.05
+        )
+        snowmen.append(snowman)
+        spawnParticle(.snowPuff, at: pos, count: 6)
+        spawnParticle(.star, at: CGPoint(x: pos.x, y: pos.y - 26), count: 3)
     }
 
     private func updateClouds(dt: CGFloat) {
@@ -2189,7 +2469,27 @@ final class SheepPastureStageView: UIView {
                 trees[i].swayVel += (pt.x < treeCenter.x ? 1.0 : -1.0) * (5.8 + CGFloat(trees[i].tapCount) * 1.4)
                 PastureHapticEngine.shared.playLeafRustle()
                 spawnParticle(trees[i].isSakura ? .sakuraPetal : .leaf, at: treeCenter, count: 10)
+                if trees[i].snowCoverage > 0.18 {
+                    shedSnowFromTree(
+                        at: i,
+                        impulseX: pt.x < treeCenter.x ? 0.6 : -0.6,
+                        impulseY: 0.3,
+                        fractionRange: 0.30...0.48
+                    )
+                }
             }
+            return
+        }
+
+        // 2.5 轻点雪人 -> Q 弹摇晃抖落雪花并冒小星星
+        if let smIdx = snowmen.indices.first(where: { idx in
+            let sm = snowmen[idx]
+            return hypot(pt.x - sm.pos.x, pt.y - (sm.pos.y - 12 * sm.scale)) < 26 * sm.scale
+        }) {
+            lightImpact.impactOccurred()
+            snowmen[smIdx].swayVel += (pt.x < snowmen[smIdx].pos.x ? 1.0 : -1.0) * 6.5
+            spawnParticle(.snowPuff, at: CGPoint(x: snowmen[smIdx].pos.x, y: snowmen[smIdx].pos.y - 18 * snowmen[smIdx].scale), count: 5)
+            spawnParticle(.star, at: CGPoint(x: snowmen[smIdx].pos.x, y: snowmen[smIdx].pos.y - 26 * snowmen[smIdx].scale), count: 2)
             return
         }
 
@@ -2465,6 +2765,15 @@ final class SheepPastureStageView: UIView {
                     size: CGFloat.random(in: 4.5...8.0),
                     color: UIColor(red: 0.92, green: 0.88, blue: 0.76, alpha: 1)
                 ))
+            case .snowPuff:
+                particles.append(PastureParticle(
+                    kind: .snowPuff,
+                    pos: CGPoint(x: pos.x + CGFloat.random(in: -14...14), y: pos.y + CGFloat.random(in: -10...8)),
+                    vel: CGPoint(x: CGFloat.random(in: -24...24), y: CGFloat.random(in: -18...10)),
+                    life: CGFloat.random(in: 0.65...1.15),
+                    size: CGFloat.random(in: 5.5...10.5),
+                    color: UIColor(red: 0.96, green: 0.98, blue: 1.0, alpha: 1)
+                ))
             }
         }
     }
@@ -2479,6 +2788,9 @@ final class SheepPastureStageView: UIView {
             switch particles[i].kind {
             case .grassChip, .waterSplash:
                 particles[i].vel.y += 170 * dt
+            case .snowPuff:
+                particles[i].vel.y += 95 * dt
+                particles[i].pos.x += sin(particles[i].age * 4.0) * 8 * dt
             case .sakuraPetal, .leaf:
                 particles[i].pos.x += sin(particles[i].age * 4.5 + particles[i].rotation) * 14 * dt
             case .bubble:
@@ -2724,8 +3036,18 @@ final class SheepPastureStageView: UIView {
             cg.translateBy(x: sx, y: sy)
         }
 
+        // 0. 冬季草场渐进积雪底层（随下雪慢慢铺满草坪，保持小溪清澈流动）
+        if groundSnowDepth > 0.01 {
+            drawGroundSnowLayer(in: cg)
+        }
+
         // 1. 流动的小溪动态水波高光（投影到 3D 地面）
         drawFlowingStreamHighlights(in: cg)
+
+        // 1.5 树冠抖落后滞留在地面上的立体小雪堆（保留一段时间再缓慢融化）
+        if !fallenSnowPiles.isEmpty {
+            drawFallenSnowPiles(in: cg)
+        }
 
         // 2. 玩家种出的可食用嫩草丛（2.5D 透视直立）
         drawGrassTufts(in: cg)
@@ -2733,16 +3055,18 @@ final class SheepPastureStageView: UIView {
         // 3. 地面层粒子（水波涟漪、冲击波、脚下尘土）
         drawParticles(in: cg, foreground: false)
 
-        // 4. 统一按 2.5D 投影后的屏幕 Y（远到近景深）排序绘制小羊、小黑球与树木！
+        // 4. 统一按 2.5D 投影后的屏幕 Y（远到近景深）排序绘制小羊、小黑球、雪人与树木！
         enum DepthActor {
             case sheep(SheepAgent, CGPoint, CGFloat)
             case dog(BlackBallDogAgent, CGPoint, CGFloat)
             case tree(PastureTree, CGPoint, CGFloat)
+            case snowman(PastureSnowman, CGPoint, CGFloat)
 
             var sortY: CGFloat {
                 switch self {
                 case .sheep(_, let p, _): return p.y
                 case .dog(_, let p, _): return p.y
+                case .snowman(_, let p, _): return p.y + 2
                 case .tree(_, let p, _): return p.y + 4
                 }
             }
@@ -2750,7 +3074,7 @@ final class SheepPastureStageView: UIView {
 
         let size = activeWorldSize()
         var actors: [DepthActor] = []
-        actors.reserveCapacity(sheepList.count + trees.count + 1)
+        actors.reserveCapacity(sheepList.count + trees.count + snowmen.count + 1)
 
         for sheep in sheepList {
             let proj = projectToScreen(sheep.pos)
@@ -2764,6 +3088,10 @@ final class SheepPastureStageView: UIView {
             let worldCenter = treeWorldCenter(for: tree, in: size)
             let proj = projectToScreen(worldCenter)
             actors.append(.tree(tree, proj.point, proj.scale))
+        }
+        for sm in snowmen {
+            let proj = projectToScreen(sm.pos)
+            actors.append(.snowman(sm, proj.point, proj.scale))
         }
 
         actors.sort { $0.sortY < $1.sortY }
@@ -2782,7 +3110,14 @@ final class SheepPastureStageView: UIView {
                 )
             case .tree(let tree, let pt, let scale):
                 drawSingleTree(tree, at: pt, perspectiveScale: scale, in: cg)
+            case .snowman(let sm, let pt, let scale):
+                drawSnowman(sm, at: pt, perspectiveScale: scale, in: cg)
             }
+        }
+
+        // 4.5 正在从树冠抖落至地面的立体雪块
+        if !fallingSnowClumps.isEmpty {
+            drawFallingSnowClumps(in: cg)
         }
 
         // 5. 长按空地种树进度环
@@ -3110,9 +3445,226 @@ final class SheepPastureStageView: UIView {
         }
     }
 
+    /// 绘制草场渐进积雪层（随下雪时长由淡霜铺成厚实冬日雪野）
+    private func drawGroundSnowLayer(in cg: CGContext) {
+        let size = activeWorldSize()
+        let meadow = coreMeadowRect(in: size)
+        let pitchFlatten = max(0.45, cos(pitchRadians))
+
+        cg.saveGState()
+        // 整片草场轻柔白霜覆盖
+        cg.setFillColor(UIColor(red: 0.94, green: 0.97, blue: 1.0, alpha: 0.44 * groundSnowDepth).cgColor)
+        cg.fill(bounds)
+
+        // 自然分散的厚雪斑块，按阈值渐次浮现长大
+        for patch in snowPatches {
+            let progress = max(0.0, min(1.0, (groundSnowDepth - patch.threshold) / 0.28))
+            if progress <= 0.01 { continue }
+
+            let worldPt = CGPoint(
+                x: meadow.minX + meadow.width * patch.normalizedPos.x,
+                y: meadow.minY + meadow.height * patch.normalizedPos.y
+            )
+            let proj = projectToScreen(worldPt)
+            let ps = proj.scale
+            let grow = 0.45 + 0.55 * progress
+            let rx = patch.rx * grow * ps
+            let ry = patch.ry * grow * ps * pitchFlatten
+
+            cg.saveGState()
+            cg.translateBy(x: proj.point.x, y: proj.point.y)
+            cg.rotate(by: patch.rotation)
+            // 外圈冰蓝柔边
+            cg.setFillColor(UIColor(red: 0.86, green: 0.93, blue: 1.0, alpha: 0.34 * progress).cgColor)
+            cg.fillEllipse(in: CGRect(x: -rx * 1.12, y: -ry * 1.12, width: rx * 2.24, height: ry * 2.24))
+            // 内圈蓬松白雪
+            cg.setFillColor(UIColor(red: 0.97, green: 0.99, blue: 1.0, alpha: 0.62 * progress).cgColor)
+            cg.fillEllipse(in: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+            cg.restoreGState()
+        }
+        cg.restoreGState()
+    }
+
+    /// 绘制从树冠抖落并滞留在地面上的立体黏土小雪堆（过一段时间后再缓慢融化消失）
+    private func drawFallenSnowPiles(in cg: CGContext) {
+        let pitchFlatten = max(0.48, cos(pitchRadians))
+        cg.saveGState()
+        for pile in fallenSnowPiles {
+            let meltScale: CGFloat
+            if pile.age <= pile.holdDuration {
+                meltScale = 1.0
+            } else {
+                let t = min(1.0, (pile.age - pile.holdDuration) / max(0.1, pile.meltDuration))
+                meltScale = max(0.0, 1.0 - t)
+            }
+            if meltScale <= 0.02 { continue }
+
+            let proj = projectToScreen(pile.pos)
+            let ps = proj.scale
+            let r = pile.radius * ps * (0.35 + 0.65 * meltScale)
+            let alpha = min(1.0, meltScale * 1.35)
+
+            cg.saveGState()
+            cg.setAlpha(alpha)
+            // 底部微冷阴影
+            cg.setFillColor(UIColor(red: 0.42, green: 0.56, blue: 0.68, alpha: 0.24).cgColor)
+            cg.fillEllipse(in: CGRect(
+                x: proj.point.x - r * 1.25,
+                y: proj.point.y - r * 0.45 * pitchFlatten,
+                width: r * 2.5,
+                height: r * 1.25 * pitchFlatten
+            ))
+            // 三团黏土风小雪丘
+            cg.setFillColor(UIColor(red: 0.91, green: 0.96, blue: 1.0, alpha: 0.96).cgColor)
+            cg.fillEllipse(in: CGRect(x: proj.point.x - r * 1.15, y: proj.point.y - r * 0.70, width: r * 1.30, height: r * 0.92))
+            cg.fillEllipse(in: CGRect(x: proj.point.x - r * 0.15, y: proj.point.y - r * 0.62, width: r * 1.28, height: r * 0.86))
+            cg.setFillColor(UIColor(red: 0.99, green: 0.995, blue: 1.0, alpha: 0.98).cgColor)
+            cg.fillEllipse(in: CGRect(x: proj.point.x - r * 0.68, y: proj.point.y - r * 0.96, width: r * 1.36, height: r * 1.02))
+            cg.restoreGState()
+        }
+        cg.restoreGState()
+    }
+
+    /// 绘制正在从树冠抖落、飞向地面的立体雪块及对应地面投影
+    private func drawFallingSnowClumps(in cg: CGContext) {
+        let pitchFlatten = max(0.45, cos(pitchRadians))
+        cg.saveGState()
+        for clump in fallingSnowClumps {
+            let proj = projectToScreen(clump.pos)
+            let ps = proj.scale
+            let r = clump.radius * ps
+            let heightFactor = max(0.35, 1.0 - clump.altitude / 75.0)
+
+            // 地面投影
+            cg.setFillColor(UIColor(red: 0.25, green: 0.36, blue: 0.45, alpha: 0.20 * heightFactor).cgColor)
+            cg.fillEllipse(in: CGRect(
+                x: proj.point.x - r * 0.9 * heightFactor,
+                y: proj.point.y - r * 0.45 * pitchFlatten * heightFactor,
+                width: r * 1.8 * heightFactor,
+                height: r * 0.9 * pitchFlatten * heightFactor
+            ))
+
+            // 空中雪块
+            let airY = proj.point.y - clump.altitude * ps
+            cg.setFillColor(UIColor(red: 0.89, green: 0.95, blue: 1.0, alpha: 0.92).cgColor)
+            cg.fillEllipse(in: CGRect(x: proj.point.x - r, y: airY - r * 0.82, width: r * 2.0, height: r * 1.64))
+            cg.setFillColor(UIColor.white.withAlphaComponent(0.98).cgColor)
+            cg.fillEllipse(in: CGRect(x: proj.point.x - r * 0.82, y: airY - r * 0.95, width: r * 1.55, height: r * 1.32))
+        }
+        cg.restoreGState()
+    }
+
+    /// 绘制随长时间积雪自动出现的立体黏土风小雪人（围巾 + 胡萝卜鼻子 + 树枝手臂 + 礼帽/毛线帽）
+    private func drawSnowman(_ sm: PastureSnowman, at center: CGPoint, perspectiveScale: CGFloat, in cg: CGContext) {
+        let lifeScale = max(0.01, sm.buildProgress * (1.0 - sm.meltProgress))
+        let s = sm.scale * perspectiveScale * lifeScale
+        let dirSign: CGFloat = sm.facingRight ? 1.0 : -1.0
+        let pitchFlatten = max(0.50, cos(pitchRadians))
+
+        cg.saveGState()
+        cg.setAlpha(max(0.0, min(1.0, lifeScale * 1.2)))
+
+        // 地面柔和冷灰阴影
+        cg.setFillColor(UIColor(red: 0.25, green: 0.36, blue: 0.48, alpha: 0.26).cgColor)
+        cg.fillEllipse(in: CGRect(
+            x: center.x - 18 * s,
+            y: center.y - 4 * s,
+            width: 36 * s,
+            height: 16 * s * pitchFlatten
+        ))
+
+        cg.translateBy(x: center.x, y: center.y + 4 * s)
+        cg.rotate(by: sm.swayAngle * 0.14)
+        cg.translateBy(x: 0, y: -4 * s)
+
+        // 树枝小手臂
+        cg.setStrokeColor(UIColor(red: 0.42, green: 0.28, blue: 0.17, alpha: 1).cgColor)
+        cg.setLineWidth(max(1.2, 2.2 * s))
+        cg.setLineCap(.round)
+        cg.move(to: CGPoint(x: -11 * s, y: -12 * s))
+        cg.addLine(to: CGPoint(x: -23 * s, y: -20 * s))
+        cg.move(to: CGPoint(x: -18 * s, y: -17 * s))
+        cg.addLine(to: CGPoint(x: -21 * s, y: -23 * s))
+        cg.move(to: CGPoint(x: 11 * s, y: -12 * s))
+        cg.addLine(to: CGPoint(x: 23 * s, y: -19 * s))
+        cg.move(to: CGPoint(x: 18 * s, y: -16 * s))
+        cg.addLine(to: CGPoint(x: 22 * s, y: -22 * s))
+        cg.strokePath()
+
+        // 下层大雪球（带柔和冷蓝底部阴影）
+        cg.setFillColor(UIColor(red: 0.85, green: 0.91, blue: 0.97, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: -15 * s, y: -19 * s, width: 30 * s, height: 26 * s))
+        cg.setFillColor(UIColor(red: 0.98, green: 0.99, blue: 1.0, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: -14 * s, y: -20 * s, width: 28 * s, height: 24 * s))
+
+        // 两颗煤球纽扣
+        cg.setFillColor(UIColor(red: 0.18, green: 0.18, blue: 0.22, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: -2.0 * s, y: -12 * s, width: 4.0 * s, height: 4.0 * s))
+        cg.fillEllipse(in: CGRect(x: -2.0 * s, y: -5.5 * s, width: 4.0 * s, height: 4.0 * s))
+
+        // 彩色小围巾与垂下的围巾尾
+        cg.setFillColor(sm.scarfColor.cgColor)
+        let scarfRect = CGRect(x: -11 * s, y: -23 * s, width: 22 * s, height: 6.2 * s)
+        let scarfPath = UIBezierPath(roundedRect: scarfRect, cornerRadius: 3.1 * s)
+        cg.addPath(scarfPath.cgPath)
+        cg.fillPath()
+        let tailRect = CGRect(x: dirSign * 4 * s - 2.6 * s, y: -19 * s, width: 5.2 * s, height: 11 * s)
+        let tailPath = UIBezierPath(roundedRect: tailRect, cornerRadius: 2.2 * s)
+        cg.addPath(tailPath.cgPath)
+        cg.fillPath()
+
+        // 上层圆脑袋
+        cg.setFillColor(UIColor(red: 0.86, green: 0.92, blue: 0.98, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: -11 * s, y: -38 * s, width: 22 * s, height: 20 * s))
+        cg.setFillColor(UIColor(red: 0.99, green: 0.995, blue: 1.0, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: -10.2 * s, y: -39 * s, width: 20.4 * s, height: 18.5 * s))
+
+        // 煤球眼睛与微笑
+        let eyeCenterX = dirSign * 1.6 * s
+        cg.setFillColor(UIColor(red: 0.14, green: 0.14, blue: 0.18, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: eyeCenterX - 4.6 * s, y: -31.5 * s, width: 2.8 * s, height: 2.8 * s))
+        cg.fillEllipse(in: CGRect(x: eyeCenterX + 1.8 * s, y: -31.5 * s, width: 2.8 * s, height: 2.8 * s))
+
+        // 胡萝卜小鼻子
+        cg.setFillColor(UIColor(red: 0.98, green: 0.50, blue: 0.14, alpha: 1).cgColor)
+        cg.beginPath()
+        cg.move(to: CGPoint(x: eyeCenterX, y: -28.6 * s))
+        cg.addLine(to: CGPoint(x: eyeCenterX + dirSign * 7.8 * s, y: -26.8 * s))
+        cg.addLine(to: CGPoint(x: eyeCenterX, y: -25.4 * s))
+        cg.closePath()
+        cg.fillPath()
+
+        // 帽子：经典礼帽 / 暖萌毛线球帽
+        if sm.hasTopHat {
+            cg.setFillColor(UIColor(red: 0.18, green: 0.18, blue: 0.22, alpha: 1).cgColor)
+            cg.fill(CGRect(x: -11.5 * s, y: -40.5 * s, width: 23 * s, height: 3.4 * s))
+            cg.fill(CGRect(x: -7.5 * s, y: -50.5 * s, width: 15 * s, height: 11 * s))
+            cg.setFillColor(sm.scarfColor.cgColor)
+            cg.fill(CGRect(x: -7.5 * s, y: -43.0 * s, width: 15 * s, height: 2.6 * s))
+        } else {
+            cg.setFillColor(sm.scarfColor.cgColor)
+            let hat = UIBezierPath(
+                arcCenter: CGPoint(x: 0, y: -36.5 * s),
+                radius: 9.8 * s,
+                startAngle: CGFloat.pi,
+                endAngle: 0,
+                clockwise: true
+            )
+            hat.close()
+            cg.addPath(hat.cgPath)
+            cg.fillPath()
+            cg.setFillColor(UIColor.white.cgColor)
+            let brim = UIBezierPath(roundedRect: CGRect(x: -10.5 * s, y: -39.2 * s, width: 21 * s, height: 4.0 * s), cornerRadius: 2.0 * s)
+            cg.addPath(brim.cgPath)
+            cg.fillPath()
+            cg.fillEllipse(in: CGRect(x: -3.2 * s, y: -49.2 * s, width: 6.4 * s, height: 6.4 * s))
+        }
+
+        cg.restoreGState()
+    }
+
     /// 绘制单棵立体黏土风绿树 / 粉红樱花树（随俯角增高展现更立体的树干与冠层）
     private func drawSingleTree(_ tree: PastureTree, at center: CGPoint, perspectiveScale: CGFloat, in cg: CGContext) {
-        let isSnowing = (weatherKind == .snow)
         let r = tree.radius * max(0.08, tree.growProgress) * perspectiveScale
         let tiltLift = sin(pitchRadians)
 
@@ -3161,11 +3713,33 @@ final class SheepPastureStageView: UIView {
             cg.fillEllipse(in: CGRect(x: c.dx - c.cr, y: c.dy - c.cr, width: c.cr * 2, height: c.cr * 2))
         }
 
-        // 下雪天在树冠顶部叠加一层柔和白雪
-        if isSnowing {
-            cg.setFillColor(UIColor.white.withAlphaComponent(0.76).cgColor)
-            cg.fillEllipse(in: CGRect(x: -r * 0.46, y: -r * 0.68, width: r * 0.86, height: r * 0.46))
-            cg.fillEllipse(in: CGRect(x: -r * 0.04, y: -r * 0.54, width: r * 0.56, height: r * 0.34))
+        // 动态树冠积雪（按 tree.snowCoverage 缩放，抖落后明显变薄，持续下雪慢慢重新积攒）
+        if tree.snowCoverage > 0.04 {
+            let cov = tree.snowCoverage
+            let capScale = 0.55 + 0.45 * cov
+            let capAlpha = min(0.92, 0.25 + cov * 0.68)
+            cg.setFillColor(UIColor(red: 0.88, green: 0.94, blue: 1.0, alpha: capAlpha * 0.72).cgColor)
+            cg.fillEllipse(in: CGRect(
+                x: -r * 0.48 * capScale,
+                y: -r * 0.69,
+                width: r * 0.92 * capScale,
+                height: r * 0.50 * capScale
+            ))
+            cg.setFillColor(UIColor.white.withAlphaComponent(capAlpha).cgColor)
+            cg.fillEllipse(in: CGRect(
+                x: -r * 0.46 * capScale,
+                y: -r * 0.68,
+                width: r * 0.86 * capScale,
+                height: r * 0.46 * capScale
+            ))
+            if cov > 0.30 {
+                cg.fillEllipse(in: CGRect(
+                    x: -r * 0.04 * capScale,
+                    y: -r * 0.54,
+                    width: r * 0.56 * capScale,
+                    height: r * 0.34 * capScale
+                ))
+            }
         }
 
         cg.restoreGState()
@@ -3447,6 +4021,11 @@ final class SheepPastureStageView: UIView {
             case .steam, .dust:
                 let r = sz * (0.6 + 0.7 * progress) * 0.5
                 cg.setFillColor(p.color.withAlphaComponent(0.72).cgColor)
+                cg.fillEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
+
+            case .snowPuff:
+                let r = sz * (0.65 + 0.45 * progress) * 0.5
+                cg.setFillColor(p.color.withAlphaComponent(0.88).cgColor)
                 cg.fillEllipse(in: CGRect(x: pos.x - r, y: pos.y - r, width: r * 2, height: r * 2))
 
             case .waterSplash:
