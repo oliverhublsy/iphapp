@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.36",
+          "buildVersion": "36",
+          "date": "2026-12-19T15:55:55Z",
+          "localizedDescription": "移除草场地面与滞留积雪，仅保留树冠积雪抖落落地即消散效果",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-36/HelloiPhone.ipa",
+          "size": 1759400,
+          "sha256": "70271ed24c5862cc89e1a4b03c1406de7d79bd60130874c5f98fa78f3e206368",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.35",
           "buildVersion": "35",
           "date": "2026-12-19T14:16:54Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-27/HelloiPhone.ipa",
           "size": 896105,
           "sha256": "28b25c6047634e10fd897b77068532155359db7bb99b4d0ca5e7f646f9dbb28c",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.26",
-          "buildVersion": "26",
-          "date": "2026-12-15T03:04:26Z",
-          "localizedDescription": "Remove 7-day countdown on Home and add single-char weekday before temperature",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-26/HelloiPhone.ipa",
-          "size": 895525,
-          "sha256": "7b40e955c924f0e43d0f52e8c71b0297391b302e616c82a739b1436bca53c7f6",
           "minOSVersion": "17.0"
         }
       ],
