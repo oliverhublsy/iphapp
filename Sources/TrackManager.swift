@@ -153,11 +153,20 @@ enum HeatmapTheme: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// 轨迹记录运行状态（支持记录中 / 暂停 / 停止三态，前台与锁屏一致联动）
-enum TrackRecordingState: String {
+/// 轨迹记录运行状态（支持记录中 / 暂停 / 停止三态，前台与锁屏一致联动并持久化记忆）
+enum TrackRecordingState: String, Codable {
     case recording
     case paused
     case stopped
+}
+
+/// 持久化到 UserDefaults 的轨迹运行态快照（确保重启 App 后保持上次的停止 / 暂停 / 记录状态）
+private struct PersistedTrackRuntimeState: Codable {
+    let recordingState: TrackRecordingState
+    let activeSessionDistanceMeters: Double
+    let activeSessionPointCount: Int
+    let accumulatedSeconds: TimeInterval
+    let resumeDateTimestamp: TimeInterval?
 }
 
 /// 个人足迹记录、GPX 导入、空间热度统计、后台/锁屏持续定位与持久化管理器
@@ -169,7 +178,7 @@ final class TrackManager: NSObject, ObservableObject {
     @Published var heatSegments: [HeatSegment] = []
     @Published var renderVersion: Int = 0
     @Published var currentLocation: CLLocation?
-    @Published var recordingState: TrackRecordingState = .recording
+    @Published var recordingState: TrackRecordingState = .stopped
     @Published var authorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published var totalDistanceMeters: Double = 0
     @Published var totalPointCount: Int = 0
@@ -211,6 +220,8 @@ final class TrackManager: NSObject, ObservableObject {
         }
     }
 
+    private static let runtimeStateDefaultsKey = "xiaoo_track_runtime_state_v1"
+
     private let locationManager = CLLocationManager()
     private let lockScreenBridge = TrackLockScreenBridge.shared
     private var activeSessionID: UUID?
@@ -235,7 +246,11 @@ final class TrackManager: NSObject, ObservableObject {
         locationManager.pausesLocationUpdatesAutomatically = false
         authorizationStatus = locationManager.authorizationStatus
         loadTracks()
+        restoreRuntimeState()
         setupLockScreenBridge()
+        if recordingState == .stopped {
+            lockScreenBridge.endAll(finalState: makeLockScreenState(isPaused: true))
+        }
         setupAppLifecycleObservers()
     }
 
@@ -281,6 +296,7 @@ final class TrackManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            self.persistRuntimeState()
             self.saveTracks(force: true)
             if self.recordingState == .recording {
                 self.configureBackgroundLocation(enabled: true)
@@ -308,13 +324,14 @@ final class TrackManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            self.persistRuntimeState()
             self.saveTracks(force: true)
         }
 
         lifecycleObservers = [willResign, didEnterBg, didBecomeActive, willTerminate]
     }
 
-    /// 进入首页或轨迹页时启动位置展示与足迹记录
+    /// 进入首页或轨迹页时按已记忆的状态恢复定位（停止/暂停态仅做单次定位供天气与地图居中，绝不自动开启轨迹记录）
     func startIfNeeded() {
         lockScreenBridge.configure()
         authorizationStatus = locationManager.authorizationStatus
@@ -323,25 +340,32 @@ final class TrackManager: NSObject, ObservableObject {
         case .notDetermined:
             locationManager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse:
-            if !hasAutoRequestedAlwaysAuth {
-                hasAutoRequestedAlwaysAuth = true
-                // iOS 两步升级流程：先获「使用期间」，再自动申请「始终允许」以支持后台/锁屏无缝定位
-                locationManager.requestAlwaysAuthorization()
-            }
             if recordingState == .recording {
+                if !hasAutoRequestedAlwaysAuth {
+                    hasAutoRequestedAlwaysAuth = true
+                    // iOS 两步升级流程：先获「使用期间」，再自动申请「始终允许」以支持后台/锁屏无缝定位
+                    locationManager.requestAlwaysAuthorization()
+                }
                 enableTracking()
             } else {
-                locationManager.requestLocation()
+                requestSingleLocationIfNeeded()
             }
         case .authorizedAlways:
             if recordingState == .recording {
                 enableTracking()
             } else {
-                locationManager.requestLocation()
+                requestSingleLocationIfNeeded()
             }
         default:
             break
         }
+    }
+
+    private func requestSingleLocationIfNeeded() {
+        if let loc = currentLocation, Date().timeIntervalSince(loc.timestamp) < 30 {
+            return
+        }
+        locationManager.requestLocation()
     }
 
     /// 供界面按钮调用：升级为「始终」定位权限，或直达系统设置页开启
@@ -398,6 +422,14 @@ final class TrackManager: NSObject, ObservableObject {
 
     /// 开始一段全新的轨迹记录
     func startNewRecordingSession() {
+        authorizationStatus = locationManager.authorizationStatus
+        if authorizationStatus == .denied || authorizationStatus == .restricted {
+            recordingState = .stopped
+            persistRuntimeState()
+            showToast("请先在系统设置中允许定位权限")
+            return
+        }
+
         currentRunAccumulatedSeconds = 0
         currentRunResumeDate = Date()
         activeSessionDistanceMeters = 0
@@ -405,15 +437,18 @@ final class TrackManager: NSObject, ObservableObject {
         activeSessionID = nil
         lastRecordedLocation = nil
         recordingState = .recording
+        persistRuntimeState()
 
-        authorizationStatus = locationManager.authorizationStatus
         if authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
-        } else if authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways {
+        } else if authorizationStatus == .authorizedWhenInUse {
+            if !hasAutoRequestedAlwaysAuth {
+                hasAutoRequestedAlwaysAuth = true
+                locationManager.requestAlwaysAuthorization()
+            }
             enableTracking()
-        } else {
-            showToast("请先在系统设置中允许定位权限")
-            return
+        } else if authorizationStatus == .authorizedAlways {
+            enableTracking()
         }
 
         syncLockScreen(force: true)
@@ -437,6 +472,7 @@ final class TrackManager: NSObject, ObservableObject {
         // 暂停期间移动后再继续，自动切分为新轨迹段，避免两点间连成穿城直线
         activeSessionID = nil
         lastRecordedLocation = nil
+        persistRuntimeState()
         saveTracks(force: true)
         syncLockScreen(force: true)
 
@@ -454,11 +490,23 @@ final class TrackManager: NSObject, ObservableObject {
             return
         }
 
+        authorizationStatus = locationManager.authorizationStatus
+        if authorizationStatus == .denied || authorizationStatus == .restricted {
+            showToast("请先在系统设置中允许定位权限")
+            return
+        }
+
         currentRunResumeDate = Date()
         recordingState = .recording
-        authorizationStatus = locationManager.authorizationStatus
+        persistRuntimeState()
 
-        if authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways {
+        if authorizationStatus == .authorizedWhenInUse {
+            if !hasAutoRequestedAlwaysAuth {
+                hasAutoRequestedAlwaysAuth = true
+                locationManager.requestAlwaysAuthorization()
+            }
+            enableTracking()
+        } else if authorizationStatus == .authorizedAlways {
             enableTracking()
         } else if authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
@@ -471,7 +519,7 @@ final class TrackManager: NSObject, ObservableObject {
         }
     }
 
-    /// 停止并结束本次轨迹记录（关闭后台定位与锁屏实时卡片）
+    /// 停止并结束本次轨迹记录（关闭后台定位与锁屏实时卡片，并持久化停止状态）
     func stopRecording(fromLockScreen: Bool = false) {
         guard recordingState != .stopped else { return }
 
@@ -482,12 +530,16 @@ final class TrackManager: NSObject, ObservableObject {
         let finalState = makeLockScreenState(isPaused: true)
 
         recordingState = .stopped
+        activeSessionDistanceMeters = 0
+        activeSessionPointCount = 0
+        currentRunAccumulatedSeconds = 0
         locationManager.stopUpdatingLocation()
         locationManager.stopMonitoringSignificantLocationChanges()
         configureBackgroundLocation(enabled: false)
 
         activeSessionID = nil
         lastRecordedLocation = nil
+        persistRuntimeState()
         saveTracks(force: true)
         lockScreenBridge.endAll(finalState: finalState)
 
@@ -523,6 +575,7 @@ final class TrackManager: NSObject, ObservableObject {
             currentRunResumeDate = nil
         }
         rebuildHeatmap()
+        persistRuntimeState()
         saveTracks(force: true)
         if recordingState != .stopped {
             syncLockScreen(force: true)
@@ -677,6 +730,7 @@ final class TrackManager: NSObject, ObservableObject {
         activeSessionPointCount += 1
         lastRecordedLocation = loc
         rebuildHeatmap()
+        persistRuntimeState()
         saveTracks(force: false)
         syncLockScreen(force: false)
     }
@@ -743,6 +797,55 @@ final class TrackManager: NSObject, ObservableObject {
         totalDistanceMeters = distanceSum
         totalPointCount = pointSum
         renderVersion += 1
+    }
+
+    private func restoreRuntimeState() {
+        guard let data = UserDefaults.standard.data(forKey: Self.runtimeStateDefaultsKey),
+              let saved = try? JSONDecoder().decode(PersistedTrackRuntimeState.self, from: data) else {
+            // 首次安装或尚未保存过状态时默认保持停止，绝不自动开启记录
+            recordingState = .stopped
+            activeSessionDistanceMeters = 0
+            activeSessionPointCount = 0
+            currentRunAccumulatedSeconds = 0
+            currentRunResumeDate = nil
+            return
+        }
+
+        recordingState = saved.recordingState
+        switch saved.recordingState {
+        case .stopped:
+            activeSessionDistanceMeters = 0
+            activeSessionPointCount = 0
+            currentRunAccumulatedSeconds = 0
+            currentRunResumeDate = nil
+        case .paused:
+            activeSessionDistanceMeters = max(0, saved.activeSessionDistanceMeters)
+            activeSessionPointCount = max(0, saved.activeSessionPointCount)
+            currentRunAccumulatedSeconds = max(0, saved.accumulatedSeconds)
+            currentRunResumeDate = nil
+        case .recording:
+            activeSessionDistanceMeters = max(0, saved.activeSessionDistanceMeters)
+            activeSessionPointCount = max(0, saved.activeSessionPointCount)
+            currentRunAccumulatedSeconds = max(0, saved.accumulatedSeconds)
+            if let ts = saved.resumeDateTimestamp {
+                currentRunResumeDate = Date(timeIntervalSince1970: ts)
+            } else {
+                currentRunResumeDate = Date()
+            }
+        }
+    }
+
+    private func persistRuntimeState() {
+        let snapshot = PersistedTrackRuntimeState(
+            recordingState: recordingState,
+            activeSessionDistanceMeters: recordingState == .stopped ? 0 : activeSessionDistanceMeters,
+            activeSessionPointCount: recordingState == .stopped ? 0 : activeSessionPointCount,
+            accumulatedSeconds: recordingState == .stopped ? 0 : currentRunAccumulatedSeconds,
+            resumeDateTimestamp: recordingState == .recording ? currentRunResumeDate?.timeIntervalSince1970 : nil
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: Self.runtimeStateDefaultsKey)
+        }
     }
 
     private func loadTracks() {
@@ -819,20 +922,25 @@ extension TrackManager: CLLocationManagerDelegate {
         authorizationStatus = manager.authorizationStatus
         switch manager.authorizationStatus {
         case .authorizedWhenInUse:
-            if !hasAutoRequestedAlwaysAuth {
-                hasAutoRequestedAlwaysAuth = true
-                manager.requestAlwaysAuthorization()
-            }
             if isRecording {
+                if !hasAutoRequestedAlwaysAuth {
+                    hasAutoRequestedAlwaysAuth = true
+                    manager.requestAlwaysAuthorization()
+                }
                 enableTracking()
             } else {
-                manager.requestLocation()
+                requestSingleLocationIfNeeded()
             }
         case .authorizedAlways:
             if isRecording {
                 enableTracking()
             } else {
-                manager.requestLocation()
+                requestSingleLocationIfNeeded()
+            }
+        case .denied, .restricted:
+            configureBackgroundLocation(enabled: false)
+            if recordingState != .stopped {
+                stopRecording(fromLockScreen: true)
             }
         default:
             configureBackgroundLocation(enabled: false)
