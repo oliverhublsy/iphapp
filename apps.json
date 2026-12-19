@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.35",
+          "buildVersion": "35",
+          "date": "2026-12-19T14:16:54Z",
+          "localizedDescription": "新增下雪天草场积雪、摇晃抖落树冠积雪滞留融化及长时积雪堆雪人效果",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-35/HelloiPhone.ipa",
+          "size": 1769385,
+          "sha256": "70a9220d43b755dc0f8ec2e5765ed1f7ae5f8eace6706f4e6612c3eef549a164",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.34",
           "buildVersion": "34",
           "date": "2026-12-18T16:52:59Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-26/HelloiPhone.ipa",
           "size": 895525,
           "sha256": "7b40e955c924f0e43d0f52e8c71b0297391b302e616c82a739b1436bca53c7f6",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.25",
-          "buildVersion": "25",
-          "date": "2026-12-15T02:58:41Z",
-          "localizedDescription": "Change two-finger drag in sheep pasture to 2.5D camera pitch tilt and yaw rotation",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-25/HelloiPhone.ipa",
-          "size": 896158,
-          "sha256": "6c165516709a0e0a4d1a0799155d2b29a12bf1b28db70b7fc67d586f9c0e1b59",
           "minOSVersion": "17.0"
         }
       ],
