@@ -40,6 +40,9 @@ final class NASClient: ObservableObject {
     @Published var isBusy: Bool = false
     @Published var status: NASSystemStatus?
     @Published var lastError: String?
+    @Published var wolDevices: [NASWOLDevice] = []
+    @Published var easyTierStatus: NASEasyTierSummary?
+    @Published var wolError: String?
 
     static let publicDomainURL = "https://nas.op0527.asia"
     static let lanDefaultURL = "http://192.168.0.25:8090"
@@ -82,9 +85,15 @@ final class NASClient: ObservableObject {
         return url
     }
 
+    private func encodeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
     func tokenizedURL(_ pathAndQuery: String) -> URL? {
         let sep = pathAndQuery.contains("?") ? "&" : "?"
-        let q = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(token)
         return URL(string: "\(normalizedBaseURL)\(pathAndQuery)\(sep)token=\(q)")
     }
 
@@ -167,6 +176,9 @@ final class NASClient: ObservableObject {
         }
         token = ""
         status = nil
+        wolDevices = []
+        easyTierStatus = nil
+        wolError = nil
         isOnline = false
     }
 
@@ -181,46 +193,125 @@ final class NASClient: ObservableObject {
             self.status = decoded
             self.isOnline = true
             self.lastError = nil
+            await refreshWOLDevices()
         } catch {
             self.isOnline = false
             self.lastError = error.localizedDescription
         }
     }
 
+    // MARK: - Wake-on-LAN & EasyTier API
+    func refreshWOLDevices() async {
+        guard !token.isEmpty else {
+            wolDevices = []
+            easyTierStatus = nil
+            return
+        }
+        do {
+            let data = try await send(method: "GET", path: "/api/v1/wol/devices")
+            let decoded = try JSONDecoder().decode(NASWOLDevicesResponse.self, from: data)
+            wolDevices = decoded.devices
+            easyTierStatus = decoded.easytier
+            wolError = nil
+        } catch {
+            wolError = error.localizedDescription
+        }
+    }
+
+    func wakeWOLDevice(id: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["id": id])
+        let data = try await send(
+            method: "POST",
+            path: "/api/v1/wol/wake",
+            body: body,
+            contentType: "application/json"
+        )
+        let resp = try JSONDecoder().decode(NASWOLWakeResponse.self, from: data)
+        return resp.message ?? "已发送 WOL 魔术包"
+    }
+
+    func upsertWOLDevice(
+        id: String?,
+        name: String,
+        mac: String,
+        ip: String,
+        easytierIP: String
+    ) async throws {
+        var payload: [String: String] = [
+            "name": name,
+            "mac": mac,
+            "ip": ip,
+            "easytier_ip": easytierIP
+        ]
+        if let id, !id.isEmpty {
+            payload["id"] = id
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await send(
+            method: "POST",
+            path: "/api/v1/wol/devices",
+            body: body,
+            contentType: "application/json"
+        )
+        await refreshWOLDevices()
+    }
+
+    func deleteWOLDevice(id: String) async throws {
+        let q = encodeQueryValue(id)
+        _ = try await send(method: "DELETE", path: "/api/v1/wol/devices?id=\(q)")
+        await refreshWOLDevices()
+    }
+
     // MARK: - Docs API
     func listDocs(path: String = "") async throws -> [NASDocItem] {
-        let q = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(path)
         let data = try await send(method: "GET", path: "/api/v1/docs/list?path=\(q)")
         return try JSONDecoder().decode(NASDocListResponse.self, from: data).items
     }
 
     func searchDocs(query: String) async throws -> [NASDocItem] {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(query)
         let data = try await send(method: "GET", path: "/api/v1/docs/search?q=\(q)")
         return try JSONDecoder().decode(NASDocListResponse.self, from: data).items
     }
 
     func previewDoc(relPath: String) async throws -> NASDocPreview {
-        let q = relPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(relPath)
         let data = try await send(method: "GET", path: "/api/v1/docs/preview?path=\(q)")
         return try JSONDecoder().decode(NASDocPreview.self, from: data)
     }
 
     func saveDocText(relPath: String, content: String) async throws {
-        let q = relPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let body = Data(content.utf8)
+        try await saveDocData(
+            relPath: relPath,
+            data: Data(content.utf8),
+            contentType: "text/plain; charset=utf-8"
+        )
+    }
+
+    func downloadDocData(relPath: String) async throws -> Data {
+        let q = encodeQueryValue(relPath)
+        return try await send(method: "GET", path: "/api/v1/docs/raw?path=\(q)")
+    }
+
+    func saveDocData(
+        relPath: String,
+        data: Data,
+        contentType: String = "application/octet-stream"
+    ) async throws {
+        let q = encodeQueryValue(relPath)
         _ = try await send(
             method: "PUT",
             path: "/api/v1/docs/file?path=\(q)",
-            body: body,
-            contentType: "text/plain; charset=utf-8"
+            body: data,
+            contentType: contentType
         )
     }
 
     func uploadDocFile(fileURL: URL, targetDir: String, customFileName: String? = nil) async throws {
         let fileName = customFileName ?? fileURL.lastPathComponent
         let rel = targetDir.isEmpty ? fileName : "\(targetDir)/\(fileName)"
-        let q = rel.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(rel)
         let url = try makeURL("/api/v1/docs/file?path=\(q)")
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
@@ -244,18 +335,29 @@ final class NASClient: ObservableObject {
     }
 
     func deleteDoc(relPath: String) async throws {
-        let q = relPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(relPath)
         _ = try await send(method: "DELETE", path: "/api/v1/docs/file?path=\(q)")
     }
 
     func downloadDocToTemp(relPath: String, fileName: String) async throws -> URL {
-        let q = relPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let data = try await send(method: "GET", path: "/api/v1/docs/raw?path=\(q)")
-        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("xiaoo_nas_preview", isDirectory: true)
+        let data = try await downloadDocData(relPath: relPath)
+        let safeHash = String(format: "%08llx", Self.stableFNV1aHash(relPath))
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xiaoo_nas_preview", isDirectory: true)
+            .appendingPathComponent(safeHash, isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let dest = tmpDir.appendingPathComponent(fileName)
         try data.write(to: dest, options: .atomic)
         return dest
+    }
+
+    private static func stableFNV1aHash(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return hash
     }
 
     // MARK: - Photos API
@@ -374,7 +476,7 @@ final class NASClient: ObservableObject {
 
     func uploadAppBackup(from fileURL: URL) async throws -> NASBackupItem {
         let dataBody = try Data(contentsOf: fileURL)
-        let q = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "XiaoO_Backup.json"
+        let q = encodeQueryValue(fileURL.lastPathComponent)
         let resData = try await send(
             method: "POST",
             path: "/api/v1/backups/xiaoo?name=\(q)",
@@ -386,7 +488,7 @@ final class NASClient: ObservableObject {
     }
 
     func downloadAppBackupToTemp(name: String) async throws -> URL {
-        let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = encodeQueryValue(name)
         let data = try await send(method: "GET", path: "/api/v1/backups/xiaoo/raw?name=\(q)")
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try data.write(to: dest, options: .atomic)

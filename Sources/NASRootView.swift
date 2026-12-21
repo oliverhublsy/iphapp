@@ -1,11 +1,9 @@
 import AVKit
 import Photos
 import PhotosUI
-import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
-import WebKit
 
 struct NASRootView: View {
     @ObservedObject var nasClient: NASClient
@@ -217,6 +215,11 @@ private struct NASOverviewPanel: View {
 
     @State private var backups: [NASBackupItem] = []
     @State private var backupToast: String?
+    @State private var wolToast: String?
+    @State private var wolToastIsError = false
+    @State private var wakingDeviceIDs: Set<String> = []
+    @State private var showWOLDeviceSheet = false
+    @State private var editingWOLDevice: NASWOLDevice?
 
     var body: some View {
         ScrollView {
@@ -282,6 +285,9 @@ private struct NASOverviewPanel: View {
                 .padding(14)
                 .background(BLEPalette.sectionCard)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                // 远程一键开机 (WOL) 与 EasyTier 组网状态
+                wolPowerCard
 
                 // 快捷操作
                 VStack(alignment: .leading, spacing: 10) {
@@ -376,7 +382,212 @@ private struct NASOverviewPanel: View {
         }
         .task {
             await loadBackups()
+            await nasClient.refreshWOLDevices()
         }
+        .sheet(isPresented: $showWOLDeviceSheet) {
+            NASWOLDeviceEditorSheet(nasClient: nasClient, existingDevice: editingWOLDevice)
+        }
+    }
+
+    private var wolPowerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("远程一键开机 (WOL)", systemImage: "power.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if let mesh = nasClient.easyTierStatus {
+                    Text(mesh.running ? "EasyTier \(mesh.peers.count)对端" : "EasyTier未运行")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background((mesh.running ? Color.green : Color.orange).opacity(0.20))
+                        .foregroundStyle(mesh.running ? Color.green : Color.orange)
+                        .clipShape(Capsule())
+                }
+                Button {
+                    Task { await nasClient.refreshWOLDevices() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                }
+                Button {
+                    editingWOLDevice = nil
+                    showWOLDeviceSheet = true
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(BLEPalette.accentBlue)
+                }
+            }
+
+            if let wolToast {
+                HStack(spacing: 6) {
+                    Image(systemName: wolToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption2)
+                    Text(wolToast)
+                        .font(.caption2)
+                        .lineLimit(2)
+                }
+                .foregroundStyle(wolToastIsError ? Color.red : Color.green)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((wolToastIsError ? Color.red : Color.green).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if let wolErr = nasClient.wolError, nasClient.wolDevices.isEmpty {
+                Text("WOL 状态加载失败：\(wolErr)")
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+            } else if nasClient.wolDevices.isEmpty {
+                Text("暂无已配置的 WOL 设备，点右上角 + 添加。")
+                    .font(.caption)
+                    .foregroundStyle(BLEPalette.labelGray)
+            } else {
+                ForEach(nasClient.wolDevices) { dev in
+                    let isWaking = wakingDeviceIDs.contains(dev.id)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(dev.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text("MAC \(dev.mac)")
+                                    .font(.system(size: 10).monospaced())
+                                    .foregroundStyle(BLEPalette.labelGray)
+                                HStack(spacing: 8) {
+                                    if !dev.ip.isEmpty {
+                                        Text("LAN \(dev.ip)")
+                                            .font(.system(size: 10).monospaced())
+                                            .foregroundStyle(BLEPalette.labelGray)
+                                    }
+                                    if !dev.easytier_ip.isEmpty {
+                                        Text("串流 \(dev.easytier_ip)")
+                                            .font(.system(size: 10).monospaced())
+                                            .foregroundStyle(BLEPalette.labelGray)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            HStack(spacing: 5) {
+                                statusChip(
+                                    text: dev.online ? "局域网在线" : "已关机/休眠",
+                                    color: dev.online ? .green : .orange
+                                )
+                                if !dev.easytier_ip.isEmpty {
+                                    statusChip(
+                                        text: dev.mesh_online
+                                            ? (dev.mesh_lat_ms.isEmpty ? "组网在线" : "组网 \(dev.mesh_lat_ms)ms")
+                                            : "组网离线",
+                                        color: dev.mesh_online ? .green : .gray
+                                    )
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await triggerWake(dev) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isWaking {
+                                        ProgressView()
+                                            .scaleEffect(0.75)
+                                            .tint(.white)
+                                    } else {
+                                        Image(systemName: "power")
+                                            .font(.caption.weight(.bold))
+                                    }
+                                    Text(isWaking ? "正在发送唤醒包..." : "一键开机 (WOL)")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(dev.online ? Color.green.opacity(0.65) : BLEPalette.accentBlue)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isWaking)
+
+                            Button {
+                                editingWOLDevice = dev
+                                showWOLDeviceSheet = true
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.white.opacity(0.10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(10)
+                    .background(BLEPalette.innerCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contextMenu {
+                        Button {
+                            editingWOLDevice = dev
+                            showWOLDeviceSheet = true
+                        } label: {
+                            Label("编辑设备", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            Task {
+                                do {
+                                    try await nasClient.deleteWOLDevice(id: dev.id)
+                                    wolToast = "已删除设备：\(dev.name)"
+                                    wolToastIsError = false
+                                } catch {
+                                    wolToast = "删除失败：\(error.localizedDescription)"
+                                    wolToastIsError = true
+                                }
+                            }
+                        } label: {
+                            Label("删除设备", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(BLEPalette.sectionCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func statusChip(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.18))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    private func triggerWake(_ dev: NASWOLDevice) async {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        wakingDeviceIDs.insert(dev.id)
+        wolToast = nil
+        do {
+            let msg = try await nasClient.wakeWOLDevice(id: dev.id)
+            wolToast = msg
+            wolToastIsError = false
+            // 发送魔术包后延时刷新在线状态
+            Task {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                await nasClient.refreshWOLDevices()
+            }
+        } catch {
+            wolToast = "唤醒失败：\(error.localizedDescription)"
+            wolToastIsError = true
+        }
+        wakingDeviceIDs.remove(dev.id)
     }
 
     private func metricBadge(title: String, value: String) -> some View {
@@ -985,6 +1196,24 @@ private struct NASDocsPanel: View {
     @State private var showNewMDAlert = false
     @State private var newMDName = ""
     @State private var statusBanner: String?
+    @State private var isSearchMode = false
+    @State private var swipeBackOffset: CGFloat = 0
+
+    private var parentPath: String {
+        let parts = currentPath.split(separator: "/").map(String.init)
+        guard parts.count > 1 else { return "" }
+        return parts.dropLast().joined(separator: "/")
+    }
+
+    private var parentFolderDisplayName: String {
+        let parent = parentPath
+        if parent.isEmpty { return "根目录" }
+        return parent.split(separator: "/").last.map(String.init) ?? "上一级"
+    }
+
+    private var canNavigateBack: Bool {
+        !currentPath.isEmpty || isSearchMode
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -1012,23 +1241,53 @@ private struct NASDocsPanel: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Button("根目录") {
-                            Task { await loadDir("") }
+                HStack(spacing: 8) {
+                    if canNavigateBack {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await navigateBackOneLevel() }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(isSearchMode ? "返回目录" : "上一级")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(BLEPalette.accentBlue.opacity(0.28))
+                            .clipShape(Capsule())
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(currentPath.isEmpty ? Color.white : BLEPalette.accentBlue)
+                        .buttonStyle(.plain)
+                    }
 
-                        let parts = currentPath.split(separator: "/").map(String.init)
-                        ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
-                            Text("/").foregroundStyle(BLEPalette.labelGray).font(.caption)
-                            let subPath = parts[0...idx].joined(separator: "/")
-                            Button(part) {
-                                Task { await loadDir(subPath) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Button("根目录") {
+                                isSearchMode = false
+                                searchText = ""
+                                Task { await loadDir("") }
                             }
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(idx == parts.count - 1 ? Color.white : BLEPalette.accentBlue)
+                            .foregroundStyle(currentPath.isEmpty && !isSearchMode ? Color.white : BLEPalette.accentBlue)
+
+                            let parts = currentPath.split(separator: "/").map(String.init)
+                            ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                                Text("/").foregroundStyle(BLEPalette.labelGray).font(.caption)
+                                let subPath = parts[0...idx].joined(separator: "/")
+                                Button(part) {
+                                    isSearchMode = false
+                                    searchText = ""
+                                    Task { await loadDir(subPath) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(idx == parts.count - 1 && !isSearchMode ? Color.white : BLEPalette.accentBlue)
+                            }
+
+                            if isSearchMode {
+                                Text("/ 搜索").foregroundStyle(Color.orange).font(.caption.weight(.semibold))
+                            }
                         }
                     }
                 }
@@ -1076,45 +1335,112 @@ private struct NASDocsPanel: View {
                     .padding(.horizontal, 14)
             }
 
-            List {
-                if items.isEmpty {
-                    Text("当前目录暂无文档")
-                        .font(.caption)
-                        .foregroundStyle(BLEPalette.labelGray)
-                        .listRowBackground(BLEPalette.sectionCard)
-                } else {
-                    ForEach(items) { item in
-                        if item.is_dir {
-                            Button {
-                                Task { await loadDir(item.rel_path) }
-                            } label: {
-                                docRowLabel(item)
+            ZStack(alignment: .leading) {
+                List {
+                    if !currentPath.isEmpty && !isSearchMode {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await navigateBackOneLevel() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.uturn.backward.circle.fill")
+                                    .foregroundStyle(BLEPalette.accentBlue)
+                                    .frame(width: 24)
+                                Text("返回上一级（\(parentFolderDisplayName)）")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(BLEPalette.accentBlue)
+                                Spacer()
                             }
-                            .listRowBackground(BLEPalette.sectionCard)
-                        } else {
-                            NavigationLink {
-                                NASDocDetailView(nasClient: nasClient, item: item) {
-                                    Task { await loadDir(currentPath) }
-                                }
-                            } label: {
-                                docRowLabel(item)
-                            }
-                            .listRowBackground(BLEPalette.sectionCard)
                         }
+                        .listRowBackground(BLEPalette.sectionCard)
                     }
-                    .onDelete { offsets in
-                        Task {
-                            for idx in offsets {
-                                let target = items[idx]
-                                try? await nasClient.deleteDoc(relPath: target.rel_path)
+
+                    if items.isEmpty {
+                        Text(isSearchMode ? "未找到匹配的文档" : "当前目录暂无文档")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                            .listRowBackground(BLEPalette.sectionCard)
+                    } else {
+                        ForEach(items) { item in
+                            if item.is_dir {
+                                Button {
+                                    isSearchMode = false
+                                    Task { await loadDir(item.rel_path) }
+                                } label: {
+                                    docRowLabel(item)
+                                }
+                                .listRowBackground(BLEPalette.sectionCard)
+                            } else {
+                                NavigationLink {
+                                    NASDocDetailView(nasClient: nasClient, item: item) {
+                                        Task { await loadDir(currentPath) }
+                                    }
+                                } label: {
+                                    docRowLabel(item)
+                                }
+                                .listRowBackground(BLEPalette.sectionCard)
                             }
-                            await loadDir(currentPath)
+                        }
+                        .onDelete { offsets in
+                            Task {
+                                for idx in offsets {
+                                    let target = items[idx]
+                                    try? await nasClient.deleteDoc(relPath: target.rel_path)
+                                }
+                                await loadDir(currentPath)
+                            }
                         }
                     }
                 }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .offset(x: swipeBackOffset)
+
+                if swipeBackOffset > 12 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                        Text(isSearchMode ? "返回目录" : "上一级")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(BLEPalette.accentBlue.opacity(0.92))
+                    .clipShape(Capsule())
+                    .padding(.leading, 12)
+                    .opacity(min(1.0, Double(swipeBackOffset / 56.0)))
+                    .allowsHitTesting(false)
+                }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard canNavigateBack else { return }
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        if dx > 16 && abs(dx) > abs(dy) * 1.6 {
+                            swipeBackOffset = min(72, (dx - 16) * 0.72)
+                        }
+                    }
+                    .onEnded { value in
+                        guard canNavigateBack else {
+                            swipeBackOffset = 0
+                            return
+                        }
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        let shouldGoBack = (dx > 68 || value.predictedEndTranslation.width > 120)
+                            && abs(dx) > abs(dy) * 1.4
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            swipeBackOffset = 0
+                        }
+                        if shouldGoBack {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await navigateBackOneLevel() }
+                        }
+                    }
+            )
         }
         .task {
             await loadDir(currentPath)
@@ -1162,7 +1488,7 @@ private struct NASDocsPanel: View {
     private func docRowLabel(_ item: NASDocItem) -> some View {
         HStack(spacing: 10) {
             Image(systemName: iconName(for: item))
-                .foregroundStyle(item.is_dir ? Color.orange : BLEPalette.accentBlue)
+                .foregroundStyle(iconColor(for: item))
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
@@ -1181,14 +1507,43 @@ private struct NASDocsPanel: View {
         if item.is_dir { return "folder.fill" }
         switch item.ext.lowercased() {
         case ".md", ".markdown": return "doc.richtext.fill"
+        case ".txt": return "doc.plaintext.fill"
         case ".docx", ".doc": return "doc.text.fill"
+        case ".xlsx": return "tablecells.fill"
+        case ".pdf": return "doc.viewfinder.fill"
+        case ".canvas": return "point.3.connected.trianglepath.dotted"
         case ".png", ".jpg", ".jpeg", ".webp", ".heic": return "photo.fill"
         default: return "doc.fill"
         }
     }
 
+    private func iconColor(for item: NASDocItem) -> Color {
+        if item.is_dir { return .orange }
+        switch item.ext.lowercased() {
+        case ".md", ".markdown": return Color(red: 0.45, green: 0.65, blue: 1.0)
+        case ".xlsx": return .green
+        case ".pdf": return .red
+        case ".canvas": return .purple
+        case ".docx", ".doc": return BLEPalette.accentBlue
+        case ".png", ".jpg", ".jpeg", ".webp", ".heic": return .cyan
+        default: return Color.white.opacity(0.75)
+        }
+    }
+
+    private func navigateBackOneLevel() async {
+        if isSearchMode {
+            isSearchMode = false
+            searchText = ""
+            await loadDir(currentPath)
+            return
+        }
+        guard !currentPath.isEmpty else { return }
+        await loadDir(parentPath)
+    }
+
     private func loadDir(_ path: String) async {
         currentPath = path
+        isSearchMode = false
         do {
             items = try await nasClient.listDocs(path: path)
         } catch {
@@ -1202,6 +1557,7 @@ private struct NASDocsPanel: View {
             await loadDir(currentPath)
             return
         }
+        isSearchMode = true
         do {
             items = try await nasClient.searchDocs(query: q)
         } catch {
@@ -1264,215 +1620,81 @@ private struct NASSmallActionStyle: ButtonStyle {
     }
 }
 
-// MARK: - 文档在线预览与编辑详情页
-private struct NASDocDetailView: View {
+// MARK: - WOL 设备新增/编辑弹窗
+private struct NASWOLDeviceEditorSheet: View {
     @ObservedObject var nasClient: NASClient
-    let item: NASDocItem
-    let onChanged: () -> Void
+    let existingDevice: NASWOLDevice?
     @Environment(\.dismiss) private var dismiss
 
-    @State private var preview: NASDocPreview?
-    @State private var isEditing = false
-    @State private var editorText = ""
-    @State private var statusText: String?
-    @State private var quickLookURL: URL?
-    @State private var shareURL: URL?
-    @State private var showShare = false
+    @State private var name = ""
+    @State private var mac = ""
+    @State private var ip = ""
+    @State private var easytierIP = ""
+    @State private var errorMessage: String?
+    @State private var isSaving = false
 
     var body: some View {
-        ZStack {
-            BLEPalette.background.ignoresSafeArea()
+        NavigationStack {
+            Form {
+                Section("设备信息") {
+                    TextField("设备名称（如 公司电脑）", text: $name)
+                    TextField("MAC 地址（如 4C:ED:FB:46:F7:FD）", text: $mac)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                    TextField("局域网 IP（可选，如 192.168.0.90）", text: $ip)
+                        .keyboardType(.decimalPad)
+                    TextField("EasyTier / Moonlight IP（可选）", text: $easytierIP)
+                        .keyboardType(.decimalPad)
+                }
 
-            if let preview {
-                VStack(spacing: 0) {
-                    if let statusText {
-                        Text(statusText)
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
                             .font(.caption)
-                            .foregroundStyle(Color.green)
-                            .padding(.vertical, 6)
-                    }
-
-                    if isEditing {
-                        TextEditor(text: $editorText)
-                            .font(.system(size: 14, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .background(BLEPalette.innerCard)
-                            .foregroundStyle(.white)
-                            .padding(10)
-                    } else if preview.kind == "markdown" || preview.kind == "docx", let html = preview.html {
-                        NASHTMLWebView(baseURL: URL(string: nasClient.normalizedBaseURL), bodyHTML: html)
-                    } else if preview.kind == "image", let url = nasClient.tokenizedURL(preview.raw_url) {
-                        AsyncImage(url: url) { phase in
-                            if case .success(let img) = phase {
-                                img.resizable().scaledToFit()
-                            } else {
-                                ProgressView().tint(.white)
-                            }
-                        }
-                        .padding()
-                    } else if let raw = preview.raw_text {
-                        ScrollView {
-                            Text(raw)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                        }
-                    } else {
-                        VStack(spacing: 12) {
-                            Text("此文件支持原生系统预览或分享")
-                                .font(.subheadline)
-                                .foregroundStyle(BLEPalette.labelGray)
-                            Button("使用系统 QuickLook 预览") {
-                                Task { await openQuickLook() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .foregroundStyle(Color.red)
                     }
                 }
-            } else {
-                ProgressView("正在加载文档...")
-                    .tint(BLEPalette.accentBlue)
             }
-        }
-        .navigationTitle(item.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if preview?.kind == "markdown" || preview?.kind == "text" {
-                    Button(isEditing ? "保存" : "编辑") {
-                        if isEditing {
-                            Task {
-                                do {
-                                    try await nasClient.saveDocText(relPath: item.rel_path, content: editorText)
-                                    isEditing = false
-                                    statusText = "已同步保存到香橙派"
-                                    await loadPreview()
-                                    onChanged()
-                                } catch {
-                                    statusText = error.localizedDescription
-                                }
-                            }
-                        } else {
-                            editorText = preview?.raw_text ?? ""
-                            isEditing = true
-                        }
+            .navigationTitle(existingDevice == nil ? "添加 WOL 设备" : "编辑 WOL 设备")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isSaving ? "保存中..." : "保存") {
+                        Task { await save() }
                     }
+                    .disabled(isSaving || name.trimmingCharacters(in: .whitespaces).isEmpty || mac.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-
-                Button {
-                    Task { await openQuickLook() }
-                } label: {
-                    Image(systemName: "eye")
-                }
-
-                Button {
-                    Task { await shareFile() }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
+            }
+            .onAppear {
+                if let d = existingDevice {
+                    name = d.name
+                    mac = d.mac
+                    ip = d.ip
+                    easytierIP = d.easytier_ip
                 }
             }
         }
-        .task {
-            await loadPreview()
-        }
-        .sheet(isPresented: $showShare) {
-            if let shareURL {
-                BackupShareSheet(items: [shareURL])
-            }
-        }
-        .sheet(item: Binding(
-            get: { quickLookURL.map { QuickLookWrapper(url: $0) } },
-            set: { if $0 == nil { quickLookURL = nil } }
-        )) { wrapper in
-            QuickLookPreviewSheet(url: wrapper.url)
-        }
+        .preferredColorScheme(.dark)
     }
 
-    private func loadPreview() async {
+    private func save() async {
+        isSaving = true
+        defer { isSaving = false }
         do {
-            preview = try await nasClient.previewDoc(relPath: item.rel_path)
+            try await nasClient.upsertWOLDevice(
+                id: existingDevice?.id,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                mac: mac.trimmingCharacters(in: .whitespacesAndNewlines),
+                ip: ip.trimmingCharacters(in: .whitespacesAndNewlines),
+                easytierIP: easytierIP.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            dismiss()
         } catch {
-            statusText = error.localizedDescription
+            errorMessage = error.localizedDescription
         }
-    }
-
-    private func openQuickLook() async {
-        if let local = try? await nasClient.downloadDocToTemp(relPath: item.rel_path, fileName: item.name) {
-            quickLookURL = local
-        }
-    }
-
-    private func shareFile() async {
-        if let local = try? await nasClient.downloadDocToTemp(relPath: item.rel_path, fileName: item.name) {
-            shareURL = local
-            showShare = true
-        }
-    }
-}
-
-private struct QuickLookWrapper: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-private struct QuickLookPreviewSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let ql = QLPreviewController()
-        ql.dataSource = context.coordinator
-        return UINavigationController(rootViewController: ql)
-    }
-
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let url: URL
-        init(url: URL) { self.url = url }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-            url as NSURL
-        }
-    }
-}
-
-private struct NASHTMLWebView: UIViewRepresentable {
-    let baseURL: URL?
-    let bodyHTML: String
-
-    func makeUIView(context: Context) -> WKWebView {
-        let web = WKWebView()
-        web.isOpaque = false
-        web.backgroundColor = .clear
-        web.scrollView.backgroundColor = .clear
-        return web
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        let fullHTML = """
-        <!DOCTYPE html>
-        <html>
-        <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
-        <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0b0e16; color: #f1f4fa; padding: 14px; line-height: 1.7; font-size: 15px; }
-          img { max-width: 100%; height: auto; border-radius: 10px; margin: 10px 0; }
-          pre { background: #141824; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
-          code { background: rgba(255,255,255,0.1); padding: 2px 5px; border-radius: 4px; }
-          table { width: 100%; border-collapse: collapse; margin: 10px 0; }
-          th, td { border: 1px solid rgba(255,255,255,0.18); padding: 6px 8px; font-size: 13px; text-align: left; }
-          th { background: rgba(76,130,252,0.22); }
-          blockquote { border-left: 3px solid #4c82fc; padding-left: 10px; color: #9aa3b8; margin: 8px 0; }
-        </style>
-        </head>
-        <body>\(bodyHTML)</body>
-        </html>
-        """
-        uiView.loadHTMLString(fullHTML, baseURL: baseURL)
     }
 }
 

@@ -35,6 +35,7 @@ struct NASServicesStatus: Codable {
     let syncthing: Bool
     let casaos: Bool
     let cpolar: Bool
+    let easytier: Bool?
 }
 
 struct NASSystemStatus: Codable {
@@ -143,6 +144,132 @@ struct NASBackupItem: Codable, Identifiable, Hashable {
 
 struct NASBackupListResponse: Codable {
     let items: [NASBackupItem]
+}
+
+private func nasDecodeFlexibleString<K: CodingKey>(
+    from container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> String {
+    if let s = try? container.decode(String.self, forKey: key) {
+        return s
+    }
+    if let d = try? container.decode(Double.self, forKey: key) {
+        if d.rounded() == d {
+            return String(Int(d))
+        }
+        return String(format: "%.1f", d)
+    }
+    if let i = try? container.decode(Int.self, forKey: key) {
+        return String(i)
+    }
+    return ""
+}
+
+struct NASEasyTierPeer: Codable, Hashable {
+    let ipv4: String
+    let hostname: String
+    let cost: String
+    let lat_ms: String
+    let tunnel_proto: String
+    let nat_type: String
+
+    enum CodingKeys: String, CodingKey {
+        case ipv4, hostname, cost, lat_ms, tunnel_proto, nat_type
+    }
+
+    init(
+        ipv4: String = "",
+        hostname: String = "",
+        cost: String = "",
+        lat_ms: String = "",
+        tunnel_proto: String = "",
+        nat_type: String = ""
+    ) {
+        self.ipv4 = ipv4
+        self.hostname = hostname
+        self.cost = cost
+        self.lat_ms = lat_ms
+        self.tunnel_proto = tunnel_proto
+        self.nat_type = nat_type
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ipv4 = (try? c.decode(String.self, forKey: .ipv4)) ?? ""
+        hostname = (try? c.decode(String.self, forKey: .hostname)) ?? ""
+        cost = (try? c.decode(String.self, forKey: .cost)) ?? ""
+        lat_ms = nasDecodeFlexibleString(from: c, forKey: .lat_ms)
+        tunnel_proto = (try? c.decode(String.self, forKey: .tunnel_proto)) ?? ""
+        nat_type = (try? c.decode(String.self, forKey: .nat_type)) ?? ""
+    }
+}
+
+struct NASEasyTierSummary: Codable, Hashable {
+    let running: Bool
+    let peers: [NASEasyTierPeer]
+}
+
+struct NASWOLDevice: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let mac: String
+    let ip: String
+    let easytier_ip: String
+    let online: Bool
+    let mesh_online: Bool
+    let mesh_cost: String
+    let mesh_lat_ms: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, mac, ip, easytier_ip, online, mesh_online, mesh_cost, mesh_lat_ms
+    }
+
+    init(
+        id: String,
+        name: String,
+        mac: String,
+        ip: String = "",
+        easytier_ip: String = "",
+        online: Bool = false,
+        mesh_online: Bool = false,
+        mesh_cost: String = "",
+        mesh_lat_ms: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.mac = mac
+        self.ip = ip
+        self.easytier_ip = easytier_ip
+        self.online = online
+        self.mesh_online = mesh_online
+        self.mesh_cost = mesh_cost
+        self.mesh_lat_ms = mesh_lat_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        mac = (try? c.decode(String.self, forKey: .mac)) ?? ""
+        ip = (try? c.decode(String.self, forKey: .ip)) ?? ""
+        easytier_ip = (try? c.decode(String.self, forKey: .easytier_ip)) ?? ""
+        online = (try? c.decode(Bool.self, forKey: .online)) ?? false
+        mesh_online = (try? c.decode(Bool.self, forKey: .mesh_online)) ?? false
+        mesh_cost = (try? c.decode(String.self, forKey: .mesh_cost)) ?? ""
+        mesh_lat_ms = nasDecodeFlexibleString(from: c, forKey: .mesh_lat_ms)
+    }
+}
+
+struct NASWOLDevicesResponse: Codable {
+    let devices: [NASWOLDevice]
+    let easytier: NASEasyTierSummary?
+}
+
+struct NASWOLWakeResponse: Codable {
+    let ok: Bool
+    let name: String?
+    let mac: String?
+    let message: String?
 }
 
 enum NASSubTab: String, CaseIterable, Identifiable {
