@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.42",
+          "buildVersion": "42",
+          "date": "2026-12-21T07:58:59Z",
+          "localizedDescription": "修复相册上传超时(FullSizeRender.heic)：局域网直连优先、180s超时与自动重试",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-42/HelloiPhone.ipa",
+          "size": 2266586,
+          "sha256": "54085a696e4d5dd4fa66d95da635d4cd2aa881dd621fcafd376154bffb263ec6",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.41",
           "buildVersion": "41",
           "date": "2026-12-21T07:41:07Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-33/HelloiPhone.ipa",
           "size": 1757663,
           "sha256": "7788de241f7014beb2d4f3138ea27544795ffc16c8aa8ca010df35ed4396efdb",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.31",
-          "buildVersion": "31",
-          "date": "2026-12-18T14:54:37Z",
-          "localizedDescription": "Add personal NAS tab: OrangePi server status, doc sync/MD+DOCX preview, iPhone photo incremental backup & cleanup",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-31/HelloiPhone.ipa",
-          "size": 1592912,
-          "sha256": "768519ca16386a6ecff46435b1a672d71f221b6e6f8b7b46a4b3c9bee9744858",
           "minOSVersion": "17.0"
         }
       ],
