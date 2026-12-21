@@ -330,3 +330,63 @@ func nasFormatBytes(_ bytes: Int64) -> String {
     if b < 1024 * 1024 * 1024 { return String(format: "%.1f MB", b / (1024 * 1024)) }
     return String(format: "%.2f GB", b / (1024 * 1024 * 1024))
 }
+
+// MARK: - Office PC Remote Control Models
+
+struct RemoteMonitorInfo: Codable, Identifiable, Hashable {
+    let index: Int
+    let left: Int
+    let top: Int
+    let right: Int
+    let bottom: Int
+    let width: Int
+    let height: Int
+    let primary: Bool
+
+    var id: Int { index }
+}
+
+struct RemoteVirtualBounds: Codable, Hashable {
+    let left: Int
+    let top: Int
+    let right: Int
+    let bottom: Int
+    let width: Int
+    let height: Int
+}
+
+struct RemotePCStatusResponse: Codable {
+    let online: Bool
+    let agent_ready: Bool
+    let message: String?
+    let hostname: String?
+    let monitors: [RemoteMonitorInfo]
+    let virtual: RemoteVirtualBounds?
+    let active_sessions: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case online, agent_ready, message, hostname, monitors, virtual, active_sessions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        online = (try? c.decode(Bool.self, forKey: .online)) ?? false
+        agent_ready = (try? c.decode(Bool.self, forKey: .agent_ready)) ?? false
+        message = try? c.decode(String.self, forKey: .message)
+        hostname = try? c.decode(String.self, forKey: .hostname)
+        monitors = (try? c.decode([RemoteMonitorInfo].self, forKey: .monitors)) ?? []
+        virtual = try? c.decode(RemoteVirtualBounds.self, forKey: .virtual)
+        active_sessions = try? c.decode(Int.self, forKey: .active_sessions)
+    }
+}
+
+struct RemotePowerResponse: Codable {
+    let ok: Bool
+    let message: String?
+}
+
+struct RemoteClipboardResponse: Codable {
+    let ok: Bool
+    let text: String?
+    let length: Int?
+}

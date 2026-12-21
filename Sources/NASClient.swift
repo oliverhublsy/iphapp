@@ -771,4 +771,70 @@ final class NASClient: ObservableObject {
         try data.write(to: dest, options: .atomic)
         return dest
     }
+
+    // MARK: - Office PC Remote Control Proxy API
+    func resolveBestBaseURL(forceRefresh: Bool = false) async -> String {
+        await resolveFastTransferBaseURL(forceRefresh: forceRefresh)
+    }
+
+    func fetchRemotePCStatus() async throws -> RemotePCStatusResponse {
+        let data = try await send(method: "GET", path: "/api/v1/remote/status")
+        return try JSONDecoder().decode(RemotePCStatusResponse.self, from: data)
+    }
+
+    func fetchRemoteSnapshot(monitor: Int = 0, maxW: Int = 960, quality: Int = 55) async throws -> Data {
+        try await send(
+            method: "GET",
+            path: "/api/v1/remote/snapshot?monitor=\(monitor)&max_w=\(maxW)&quality=\(quality)"
+        )
+    }
+
+    func sendRemotePower(action: String) async throws -> RemotePowerResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["action": action])
+        let data = try await send(
+            method: "POST",
+            path: "/api/v1/remote/power",
+            body: body,
+            contentType: "application/json"
+        )
+        return try JSONDecoder().decode(RemotePowerResponse.self, from: data)
+    }
+
+    func fetchRemoteClipboard() async throws -> String {
+        let data = try await send(method: "GET", path: "/api/v1/remote/clipboard")
+        let decoded = try JSONDecoder().decode(RemoteClipboardResponse.self, from: data)
+        return decoded.text ?? ""
+    }
+
+    func pushRemoteClipboard(text: String, paste: Bool = false) async throws -> Bool {
+        let body = try JSONSerialization.data(withJSONObject: ["text": text, "paste": paste])
+        let data = try await send(
+            method: "POST",
+            path: "/api/v1/remote/clipboard",
+            body: body,
+            contentType: "application/json"
+        )
+        let decoded = try JSONDecoder().decode(RemoteClipboardResponse.self, from: data)
+        return decoded.ok
+    }
+
+    func makeRemoteWebSocketURL(
+        baseURL: String,
+        monitor: Int,
+        maxW: Int,
+        quality: Int,
+        fps: Int
+    ) -> URL? {
+        guard !token.isEmpty else { return nil }
+        var wsBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if wsBase.lowercased().hasPrefix("https://") {
+            wsBase = "wss://" + wsBase.dropFirst(8)
+        } else if wsBase.lowercased().hasPrefix("http://") {
+            wsBase = "ws://" + wsBase.dropFirst(7)
+        } else {
+            return nil
+        }
+        let encodedTok = encodeQueryValue(token)
+        return URL(string: "\(wsBase)/api/v1/remote/ws?token=\(encodedTok)&monitor=\(monitor)&max_w=\(maxW)&quality=\(quality)&fps=\(fps)")
+    }
 }
