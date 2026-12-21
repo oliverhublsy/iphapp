@@ -1037,7 +1037,7 @@ private struct RemoteCanvasView: View {
                         .scaleEffect(zoomScale)
                         .offset(panOffset)
                         .contentShape(Rectangle())
-                        .gesture(inputMode == .trackpad ? trackpadGesture : touchPanGesture)
+                        .gesture(combinedDragGesture)
                         .simultaneousGesture(
                             MagnificationGesture()
                                 .onChanged { val in
@@ -1080,43 +1080,39 @@ private struct RemoteCanvasView: View {
         }
     }
 
-    private var trackpadGesture: some Gesture {
+    private var combinedDragGesture: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { val in
-                if let prev = lastDrag {
-                    let dx = Double(val.location.x - prev.x) * 1.6
-                    let dy = Double(val.location.y - prev.y) * 1.6
-                    if abs(dx) > 0.2 || abs(dy) > 0.2 {
-                        onMoveRel(dx, dy)
-                    }
-                }
-                lastDrag = val.location
-            }
-            .onEnded { _ in
-                lastDrag = nil
-            }
-    }
-
-    private var touchPanGesture: some Gesture {
-        DragGesture(minimumDistance: 4)
-            .onChanged { val in
-                if zoomScale > 1.02 {
-                    panOffset = CGSize(
-                        width: basePan.width + val.translation.width,
-                        height: basePan.height + val.translation.height
-                    )
-                } else {
+                if inputMode == .trackpad {
                     if let prev = lastDrag {
-                        let dy = Double(val.location.y - prev.y) / 18.0
-                        if abs(dy) > 0.15 {
-                            onWheel(dy)
+                        let dx = Double(val.location.x - prev.x) * 1.6
+                        let dy = Double(val.location.y - prev.y) * 1.6
+                        if abs(dx) > 0.2 || abs(dy) > 0.2 {
+                            onMoveRel(dx, dy)
                         }
                     }
                     lastDrag = val.location
+                } else {
+                    if zoomScale > 1.02 {
+                        panOffset = CGSize(
+                            width: basePan.width + val.translation.width,
+                            height: basePan.height + val.translation.height
+                        )
+                    } else {
+                        if let prev = lastDrag {
+                            let dy = Double(val.location.y - prev.y) / 18.0
+                            if abs(dy) > 0.15 {
+                                onWheel(dy)
+                            }
+                        }
+                        lastDrag = val.location
+                    }
                 }
             }
             .onEnded { _ in
-                basePan = panOffset
+                if inputMode == .touch {
+                    basePan = panOffset
+                }
                 lastDrag = nil
             }
     }
