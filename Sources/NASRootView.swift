@@ -862,6 +862,22 @@ private struct NASPhotosPanel: View {
                                                 .padding(4)
                                         }
                                     }
+                                    .overlay(alignment: .topLeading) {
+                                        if item.isLivePhoto {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "livephoto")
+                                                    .font(.system(size: 8, weight: .bold))
+                                                Text("实况")
+                                                    .font(.system(size: 8, weight: .bold))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.62))
+                                            .clipShape(Capsule())
+                                            .padding(4)
+                                        }
+                                    }
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
@@ -1095,6 +1111,11 @@ private struct NASLocalPhotoSelectSheet: View {
                                                     .font(.caption)
                                                     .foregroundStyle(.white)
                                                     .padding(5)
+                                            } else if item.isLivePhoto {
+                                                Image(systemName: "livephoto")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.white)
+                                                    .padding(5)
                                             }
                                         }
                                         .overlay {
@@ -1323,6 +1344,9 @@ private struct NASPhotoDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var statusText: String?
+    @State private var statusIsError = false
+    @State private var isPlayingLiveVideo = false
+    @State private var isSavingToAlbum = false
 
     var body: some View {
         NavigationStack {
@@ -1332,6 +1356,10 @@ private struct NASPhotoDetailSheet: View {
                 VStack(spacing: 12) {
                     if photo.media_type == "video", let url = nasClient.tokenizedURL("/api/v1/photos/\(photo.id)/raw") {
                         VideoPlayer(player: AVPlayer(url: url))
+                            .frame(maxHeight: 480)
+                    } else if photo.isLivePhoto && isPlayingLiveVideo,
+                              let liveURL = nasClient.tokenizedURL("/api/v1/photos/\(photo.id)/live") {
+                        VideoPlayer(player: AVPlayer(url: liveURL))
                             .frame(maxHeight: 480)
                     } else if let url = nasClient.tokenizedURL("/api/v1/photos/\(photo.id)/raw") {
                         AsyncImage(url: url) { phase in
@@ -1349,36 +1377,73 @@ private struct NASPhotoDetailSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(photo.orig_name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Text("拍摄：\(photo.taken_at) · 大小：\(nasFormatBytes(photo.size)) · 设备：\(photo.device_name)")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(photo.orig_name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if photo.isLivePhoto {
+                                Label("实况", systemImage: "livephoto")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.18))
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            if photo.isLivePhoto {
+                                Button {
+                                    isPlayingLiveVideo.toggle()
+                                } label: {
+                                    Label(
+                                        isPlayingLiveVideo ? "返回静态图" : "播放实况",
+                                        systemImage: isPlayingLiveVideo ? "photo" : "livephoto.play"
+                                    )
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(BLEPalette.accentBlue)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(BLEPalette.accentBlue.opacity(0.18))
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        Text(detailMetaLine)
                             .font(.caption2)
                             .foregroundStyle(BLEPalette.labelGray)
                         if let statusText {
                             Text(statusText)
                                 .font(.caption)
-                                .foregroundStyle(Color.green)
+                                .foregroundStyle(statusIsError ? Color.red : Color.green)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
 
                     HStack(spacing: 10) {
-                        if photo.media_type == "image" {
-                            Button {
-                                Task { await saveToPhoneAlbum() }
-                            } label: {
-                                Label("存回手机相册", systemImage: "square.and.arrow.down")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(BLEPalette.accentBlue)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        Button {
+                            Task { await saveToPhoneAlbum() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isSavingToAlbum {
+                                    ProgressView()
+                                        .scaleEffect(0.75)
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: "square.and.arrow.down")
+                                }
+                                Text(isSavingToAlbum ? "正在无损保存..." : saveButtonTitle)
                             }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(BLEPalette.accentBlue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
+                        .disabled(isSavingToAlbum)
 
                         Button {
                             Task {
@@ -1395,6 +1460,7 @@ private struct NASPhotoDetailSheet: View {
                                 .background(Color.red.opacity(0.16))
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
+                        .disabled(isSavingToAlbum)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 14)
@@ -1411,18 +1477,92 @@ private struct NASPhotoDetailSheet: View {
         .preferredColorScheme(.dark)
     }
 
+    private var saveButtonTitle: String {
+        if photo.isLivePhoto { return "无损存回实况图" }
+        if photo.media_type == "video" { return "无损存回原视频" }
+        return "无损存回原图"
+    }
+
+    private var detailMetaLine: String {
+        let sizeText = photo.isLivePhoto && photo.live_video_size > 0
+            ? "\(nasFormatBytes(photo.size)) + 实况 \(nasFormatBytes(photo.live_video_size))"
+            : nasFormatBytes(photo.size)
+        return "拍摄：\(photo.taken_at) · 大小：\(sizeText) · 设备：\(photo.device_name)"
+    }
+
     private func saveToPhoneAlbum() async {
+        guard !isSavingToAlbum else { return }
+        isSavingToAlbum = true
+        statusIsError = false
+        defer { isSavingToAlbum = false }
+
         do {
-            let data = try await nasClient.downloadPhotoRawData(photoID: photo.id)
-            guard let uiImg = UIImage(data: data) else {
-                statusText = "无法解析原图格式"
+            let auth = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+            if auth == .notDetermined {
+                let requested = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                guard requested == .authorized || requested == .limited else {
+                    statusIsError = true
+                    statusText = "请允许 XiaoO 写入 iPhone 相册"
+                    return
+                }
+            } else if auth == .denied || auth == .restricted {
+                statusIsError = true
+                statusText = "请在系统设置中允许 XiaoO 添加照片到相册"
                 return
             }
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAsset(from: uiImg)
+
+            if photo.isLivePhoto {
+                let photoURL = try await nasClient.downloadPhotoRawToTemp(photoID: photo.id, origName: photo.orig_name)
+                let liveURL = try await nasClient.downloadLiveVideoToTemp(photoID: photo.id, origName: photo.orig_name)
+                defer {
+                    try? FileManager.default.removeItem(at: photoURL.deletingLastPathComponent())
+                    try? FileManager.default.removeItem(at: liveURL.deletingLastPathComponent())
+                }
+
+                let photoOpts = PHAssetResourceCreationOptions()
+                photoOpts.originalFilename = photo.orig_name
+                photoOpts.shouldMoveFile = false
+
+                let stem = (photo.orig_name as NSString).deletingPathExtension
+                let videoOpts = PHAssetResourceCreationOptions()
+                videoOpts.originalFilename = "\(stem.isEmpty ? "live_\(photo.id)" : stem).MOV"
+                videoOpts.shouldMoveFile = false
+
+                try await PHPhotoLibrary.shared().performChanges {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, fileURL: photoURL, options: photoOpts)
+                    req.addResource(with: .pairedVideo, fileURL: liveURL, options: videoOpts)
+                }
+                statusText = "已无损保存为实况图 (Live Photo) 到 iPhone 相册"
+            } else if photo.media_type == "video" {
+                let videoURL = try await nasClient.downloadPhotoRawToTemp(photoID: photo.id, origName: photo.orig_name)
+                defer {
+                    try? FileManager.default.removeItem(at: videoURL.deletingLastPathComponent())
+                }
+                let opts = PHAssetResourceCreationOptions()
+                opts.originalFilename = photo.orig_name
+                opts.shouldMoveFile = false
+                try await PHPhotoLibrary.shared().performChanges {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .video, fileURL: videoURL, options: opts)
+                }
+                statusText = "已无损保存原视频到 iPhone 相册"
+            } else {
+                let photoURL = try await nasClient.downloadPhotoRawToTemp(photoID: photo.id, origName: photo.orig_name)
+                defer {
+                    try? FileManager.default.removeItem(at: photoURL.deletingLastPathComponent())
+                }
+                let opts = PHAssetResourceCreationOptions()
+                opts.originalFilename = photo.orig_name
+                opts.shouldMoveFile = false
+                try await PHPhotoLibrary.shared().performChanges {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, fileURL: photoURL, options: opts)
+                }
+                statusText = "已无损保存原图（无损原画质 + EXIF）到 iPhone 相册"
             }
-            statusText = "已保存到 iPhone 相册"
         } catch {
+            statusIsError = true
             statusText = "保存失败：\(error.localizedDescription)"
         }
     }

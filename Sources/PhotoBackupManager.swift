@@ -32,6 +32,7 @@ struct LocalPhotoItem: Identifiable {
     let origName: String
     let estimatedSize: Int64
     let isVideo: Bool
+    let isLivePhoto: Bool
     let creationDate: Date?
     var isBackedUp: Bool
 }
@@ -110,16 +111,22 @@ final class PhotoBackupManager: ObservableObject {
             list.reserveCapacity(fetchResult.count)
             fetchResult.enumerateObjects { asset, _, _ in
                 let resources = PHAssetResource.assetResources(for: asset)
-                let primary = Self.pickPrimaryResource(from: resources, isVideo: asset.mediaType == .video)
-                let fname = primary?.originalFilename ?? (asset.mediaType == .video ? "video.mov" : "photo.jpg")
-                let sizeVal = (primary?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                let isVid = (asset.mediaType == .video)
+                let primary = Self.pickPrimaryResource(from: resources, isVideo: isVid)
+                let preferFull = (primary?.type == .fullSizePhoto)
+                let pairedVid = isVid ? nil : Self.pickPairedVideoResource(from: resources, preferFullSize: preferFull)
+                let isLive = !isVid && (pairedVid != nil || asset.mediaSubtypes.contains(.photoLive))
+                let fname = primary?.originalFilename ?? (isVid ? "video.mov" : "photo.jpg")
+                let primarySize = (primary?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                let pairedSize = (pairedVid?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
                 list.append(
                     LocalPhotoItem(
                         id: asset.localIdentifier,
                         asset: asset,
                         origName: fname,
-                        estimatedSize: sizeVal,
-                        isVideo: asset.mediaType == .video,
+                        estimatedSize: primarySize + pairedSize,
+                        isVideo: isVid,
+                        isLivePhoto: isLive,
                         creationDate: asset.creationDate,
                         isBackedUp: false
                     )
@@ -235,15 +242,21 @@ final class PhotoBackupManager: ObservableObject {
             if let localID = pickerItem.itemIdentifier,
                let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
                 let resources = PHAssetResource.assetResources(for: asset)
-                let primary = Self.pickPrimaryResource(from: resources, isVideo: asset.mediaType == .video)
-                let fname = primary?.originalFilename ?? (asset.mediaType == .video ? "video.mov" : "photo.jpg")
-                let sizeVal = (primary?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                let isVid = (asset.mediaType == .video)
+                let primary = Self.pickPrimaryResource(from: resources, isVideo: isVid)
+                let preferFull = (primary?.type == .fullSizePhoto)
+                let pairedVid = isVid ? nil : Self.pickPairedVideoResource(from: resources, preferFullSize: preferFull)
+                let isLive = !isVid && (pairedVid != nil || asset.mediaSubtypes.contains(.photoLive))
+                let fname = primary?.originalFilename ?? (isVid ? "video.mov" : "photo.jpg")
+                let primarySize = (primary?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                let pairedSize = (pairedVid?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
                 let localItem = LocalPhotoItem(
                     id: asset.localIdentifier,
                     asset: asset,
                     origName: fname,
-                    estimatedSize: sizeVal,
-                    isVideo: asset.mediaType == .video,
+                    estimatedSize: primarySize + pairedSize,
+                    isVideo: isVid,
+                    isLivePhoto: isLive,
                     creationDate: asset.creationDate,
                     isBackedUp: backedUpAssetIDs.contains(asset.localIdentifier)
                 )
@@ -424,12 +437,31 @@ final class PhotoBackupManager: ObservableObject {
         isoFormatter: ISO8601DateFormatter
     ) async -> SingleUploadOutcome {
         do {
+            let resources = PHAssetResource.assetResources(for: item.asset)
+            let primary = Self.pickPrimaryResource(from: resources, isVideo: item.isVideo)
+            let preferFullSize = (primary?.type == .fullSizePhoto)
+
             let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName)
             defer { try? FileManager.default.removeItem(at: exportedURL) }
 
             let localSHA = try Self.streamingSHA256(fileURL: exportedURL)
             let thumbData = await Self.generateJPEGThumbnail(for: item.asset)
             let takenISO = item.creationDate.map { isoFormatter.string(from: $0) } ?? isoFormatter.string(from: Date())
+
+            var liveVideoURL: URL?
+            var liveVideoName: String?
+            var liveVideoSHA: String?
+            if !item.isVideo && item.isLivePhoto,
+               let paired = try? await Self.exportPairedLiveVideoToTemp(asset: item.asset, preferFullSize: preferFull) {
+                liveVideoURL = paired.url
+                liveVideoName = paired.origName
+                liveVideoSHA = try? Self.streamingSHA256(fileURL: paired.url)
+            }
+            defer {
+                if let lvURL = liveVideoURL {
+                    try? FileManager.default.removeItem(at: lvURL)
+                }
+            }
 
             let resp = try await client.uploadPhotoFile(
                 fileURL: exportedURL,
@@ -441,7 +473,10 @@ final class PhotoBackupManager: ObservableObject {
                 height: item.asset.pixelHeight,
                 duration: item.asset.duration,
                 sha256: localSHA,
-                thumbJPEGData: thumbData
+                thumbJPEGData: thumbData,
+                liveVideoFileURL: liveVideoURL,
+                liveVideoOrigName: liveVideoName,
+                liveVideoSHA256: liveVideoSHA
             )
 
             if resp.verified && resp.sha256.lowercased() == localSHA.lowercased() {
@@ -489,6 +524,47 @@ final class PhotoBackupManager: ObservableObject {
         return resources.first(where: { $0.type == .fullSizePhoto })
             ?? resources.first(where: { $0.type == .photo })
             ?? resources.first
+    }
+
+    nonisolated private static func pickPairedVideoResource(
+        from resources: [PHAssetResource],
+        preferFullSize: Bool
+    ) -> PHAssetResource? {
+        if preferFullSize {
+            return resources.first(where: { $0.type == .fullSizePairedVideo })
+                ?? resources.first(where: { $0.type == .pairedVideo })
+        }
+        return resources.first(where: { $0.type == .pairedVideo })
+            ?? resources.first(where: { $0.type == .fullSizePairedVideo })
+    }
+
+    nonisolated private static func exportPairedLiveVideoToTemp(
+        asset: PHAsset,
+        preferFullSize: Bool
+    ) async throws -> (url: URL, origName: String)? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = pickPairedVideoResource(from: resources, preferFullSize: preferFullSize) else {
+            return nil
+        }
+        let origName = resource.originalFilename.isEmpty ? "live.MOV" : resource.originalFilename
+        let ext = (origName as NSString).pathExtension
+        let safeExt = ext.isEmpty ? "mov" : ext
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xiaoo_lv_\(UUID().uuidString).\(safeExt)")
+
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: opts) { error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+        }
+        return (tempURL, origName)
     }
 
     nonisolated private static func exportOriginalAssetToTemp(asset: PHAsset, origName: String) async throws -> URL {

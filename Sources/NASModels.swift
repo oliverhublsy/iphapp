@@ -101,6 +101,49 @@ struct NASPhotoItem: Codable, Identifiable, Hashable {
     let uploaded_at: String
     let device_name: String
     let thumb_rel_path: String
+    let is_live_photo: Bool
+    let live_video_rel_path: String
+    let live_video_size: Int64
+    let live_video_sha256: String
+
+    var isLivePhoto: Bool {
+        is_live_photo || !live_video_rel_path.isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, asset_id, sha256, rel_path, orig_name, mime_type, media_type
+        case size, width, height, duration, taken_at, uploaded_at, device_name, thumb_rel_path
+        case is_live_photo, live_video_rel_path, live_video_size, live_video_sha256
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        asset_id = (try? c.decode(String.self, forKey: .asset_id)) ?? ""
+        sha256 = (try? c.decode(String.self, forKey: .sha256)) ?? ""
+        rel_path = (try? c.decode(String.self, forKey: .rel_path)) ?? ""
+        orig_name = (try? c.decode(String.self, forKey: .orig_name)) ?? ""
+        mime_type = (try? c.decode(String.self, forKey: .mime_type)) ?? "image/jpeg"
+        media_type = (try? c.decode(String.self, forKey: .media_type)) ?? "image"
+        size = (try? c.decode(Int64.self, forKey: .size)) ?? 0
+        width = (try? c.decode(Int.self, forKey: .width)) ?? 0
+        height = (try? c.decode(Int.self, forKey: .height)) ?? 0
+        duration = (try? c.decode(Double.self, forKey: .duration)) ?? 0
+        taken_at = (try? c.decode(String.self, forKey: .taken_at)) ?? ""
+        uploaded_at = (try? c.decode(String.self, forKey: .uploaded_at)) ?? ""
+        device_name = (try? c.decode(String.self, forKey: .device_name)) ?? ""
+        thumb_rel_path = (try? c.decode(String.self, forKey: .thumb_rel_path)) ?? ""
+        if let boolVal = try? c.decode(Bool.self, forKey: .is_live_photo) {
+            is_live_photo = boolVal
+        } else if let intVal = try? c.decode(Int.self, forKey: .is_live_photo) {
+            is_live_photo = intVal != 0
+        } else {
+            is_live_photo = false
+        }
+        live_video_rel_path = (try? c.decode(String.self, forKey: .live_video_rel_path)) ?? ""
+        live_video_size = (try? c.decode(Int64.self, forKey: .live_video_size)) ?? 0
+        live_video_sha256 = (try? c.decode(String.self, forKey: .live_video_sha256)) ?? ""
+    }
 }
 
 struct NASPhotoListResponse: Codable {

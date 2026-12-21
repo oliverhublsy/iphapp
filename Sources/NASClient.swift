@@ -383,7 +383,51 @@ final class NASClient: ObservableObject {
         try await send(method: "GET", path: "/api/v1/photos/\(photoID)/raw")
     }
 
-    /// 流式构造 multipart 临时文件并上传（避免大视频加载进内存导致 OOM）
+    private func streamDownloadToTemp(path: String, fileName: String) async throws -> URL {
+        let url = try makeURL(path)
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (tempDownloadedURL, response) = try await session.download(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempDownloadedURL)
+            throw NASClientError.invalidResponse
+        }
+        if http.statusCode == 401 {
+            try? FileManager.default.removeItem(at: tempDownloadedURL)
+            token = ""
+            isOnline = false
+            throw NASClientError.unauthorized
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempDownloadedURL)) ?? Data()
+            try? FileManager.default.removeItem(at: tempDownloadedURL)
+            throw NASClientError.serverError(parseServerError(errData) ?? "下载失败 (\(http.statusCode))")
+        }
+        let ext = (fileName as NSString).pathExtension
+        let safeExt = ext.isEmpty ? "bin" : ext
+        let destDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xiaoo_photo_restore", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let dest = destDir.appendingPathComponent(fileName.isEmpty ? "media.\(safeExt)" : fileName)
+        try FileManager.default.moveItem(at: tempDownloadedURL, to: dest)
+        return dest
+    }
+
+    func downloadPhotoRawToTemp(photoID: Int, origName: String) async throws -> URL {
+        try await streamDownloadToTemp(path: "/api/v1/photos/\(photoID)/raw", fileName: origName)
+    }
+
+    func downloadLiveVideoToTemp(photoID: Int, origName: String) async throws -> URL {
+        let stem = (origName as NSString).deletingPathExtension
+        let lvName = "\(stem.isEmpty ? "live_\(photoID)" : stem).MOV"
+        return try await streamDownloadToTemp(path: "/api/v1/photos/\(photoID)/live", fileName: lvName)
+    }
+
+    /// 流式构造 multipart 临时文件并上传（避免大视频加载进内存导致 OOM；实况图附带配对 .mov）
     func uploadPhotoFile(
         fileURL: URL,
         origName: String,
@@ -394,7 +438,10 @@ final class NASClient: ObservableObject {
         height: Int,
         duration: Double,
         sha256: String,
-        thumbJPEGData: Data?
+        thumbJPEGData: Data?,
+        liveVideoFileURL: URL? = nil,
+        liveVideoOrigName: String? = nil,
+        liveVideoSHA256: String? = nil
     ) async throws -> NASPhotoUploadResponse {
         let boundary = "XiaoONASBoundary-\(UUID().uuidString)"
         let multipartFile = FileManager.default.temporaryDirectory.appendingPathComponent("nas_mp_\(UUID().uuidString).tmp")
@@ -415,6 +462,23 @@ final class NASClient: ObservableObject {
             try handle.write(contentsOf: Data(s.utf8))
         }
 
+        func streamFilePart(fieldName: String, fileName: String, contentType: String, sourceURL: URL) throws {
+            let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
+            var header = "--\(boundary)\r\n"
+            header += "Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeName)\"\r\n"
+            header += "Content-Type: \(contentType)\r\n\r\n"
+            try handle.write(contentsOf: Data(header.utf8))
+
+            let reader = try FileHandle(forReadingFrom: sourceURL)
+            defer { try? reader.close() }
+            while true {
+                let chunk = try reader.read(upToCount: 262_144) ?? Data()
+                if chunk.isEmpty { break }
+                try handle.write(contentsOf: chunk)
+            }
+            try handle.write(contentsOf: Data("\r\n".utf8))
+        }
+
         try appendField("asset_id", assetID)
         try appendField("orig_name", origName)
         try appendField("media_type", mediaType)
@@ -425,6 +489,13 @@ final class NASClient: ObservableObject {
         try appendField("sha256", sha256)
         try appendField("device_name", UIDevice.current.name)
 
+        if let lvSHA = liveVideoSHA256, !lvSHA.isEmpty {
+            try appendField("live_video_sha256", lvSHA)
+        }
+        if let lvName = liveVideoOrigName, !lvName.isEmpty {
+            try appendField("live_video_name", lvName)
+        }
+
         if let thumbData = thumbJPEGData, !thumbData.isEmpty {
             var thHeader = "--\(boundary)\r\n"
             thHeader += "Content-Disposition: form-data; name=\"thumb\"; filename=\"thumb.jpg\"\r\n"
@@ -434,20 +505,24 @@ final class NASClient: ObservableObject {
             try handle.write(contentsOf: Data("\r\n".utf8))
         }
 
-        let safeFileName = origName.replacingOccurrences(of: "\"", with: "_")
-        var fHeader = "--\(boundary)\r\n"
-        fHeader += "Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFileName)\"\r\n"
-        fHeader += "Content-Type: application/octet-stream\r\n\r\n"
-        try handle.write(contentsOf: Data(fHeader.utf8))
+        try streamFilePart(
+            fieldName: "file",
+            fileName: origName,
+            contentType: "application/octet-stream",
+            sourceURL: fileURL
+        )
 
-        let reader = try FileHandle(forReadingFrom: fileURL)
-        defer { try? reader.close() }
-        while true {
-            let chunk = try reader.read(upToCount: 262_144) ?? Data()
-            if chunk.isEmpty { break }
-            try handle.write(contentsOf: chunk)
+        if let liveVideoFileURL {
+            let lvName = liveVideoOrigName ?? "live.mov"
+            try streamFilePart(
+                fieldName: "live_video",
+                fileName: lvName,
+                contentType: "video/quicktime",
+                sourceURL: liveVideoFileURL
+            )
         }
-        try handle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+
+        try handle.write(contentsOf: Data("--\(boundary)--\r\n".utf8))
         try handle.synchronize()
 
         let url = try makeURL("/api/v1/photos/upload")
