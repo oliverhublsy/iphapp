@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.44",
+          "buildVersion": "44",
+          "date": "2026-12-21T09:35:05Z",
+          "localizedDescription": "修复 RemoteCanvasView 手势三元表达式类型不匹配报错",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-44/HelloiPhone.ipa",
+          "size": 2473864,
+          "sha256": "eae8ff808599bb5f4bc46d7c4878dd0dcbe509ae4ee061b83cd1903d557f18e4",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.42",
           "buildVersion": "42",
           "date": "2026-12-21T07:58:59Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-32/HelloiPhone.ipa",
           "size": 1733309,
           "sha256": "2fc962b2e547c4637003e495b6ae1d503845f8e13a6ab730d35a01b64f627593",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.33",
-          "buildVersion": "33",
-          "date": "2026-12-18T16:13:21Z",
-          "localizedDescription": "修复雨天小羊摇头扎堆、优化灵动岛与锁屏轨迹卡片、配置个人云永久公网域名",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-33/HelloiPhone.ipa",
-          "size": 1757663,
-          "sha256": "7788de241f7014beb2d4f3138ea27544795ffc16c8aa8ca010df35ed4396efdb",
           "minOSVersion": "17.0"
         }
       ],
