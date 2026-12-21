@@ -686,6 +686,16 @@ private struct NASPhotosPanel: View {
                         Label("iPhone 相册增量备份", systemImage: "icloud.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
+                        if !nasClient.activeTransferRoute.isEmpty {
+                            let isLAN = nasClient.activeTransferRoute == "局域网直连"
+                            Text(nasClient.activeTransferRoute)
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((isLAN ? Color.green : BLEPalette.accentBlue).opacity(0.20))
+                                .foregroundStyle(isLAN ? Color.green : BLEPalette.accentBlue)
+                                .clipShape(Capsule())
+                        }
                         Spacer()
                         Toggle("含视频", isOn: $photoBackup.includeVideos)
                             .labelsHidden()
@@ -2101,7 +2111,7 @@ private struct NASSettingsSheet: View {
                     Button("设为永久公网域名 (nas.op0527.asia)") {
                         nasClient.serverURL = NASClient.publicDomainURL
                     }
-                    Button("设为局域网默认 (192.168.0.25:8090)") {
+                    Button("设为局域网默认 (192.168.0.2:8090)") {
                         nasClient.serverURL = NASClient.lanDefaultURL
                     }
                     Button("设为 mDNS (orangepizero3.local:8090)") {

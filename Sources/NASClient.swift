@@ -27,6 +27,7 @@ final class NASClient: ObservableObject {
     @Published var serverURL: String {
         didSet {
             UserDefaults.standard.set(serverURL, forKey: Self.urlKey)
+            invalidateTransferRouteCache()
         }
     }
     @Published var token: String {
@@ -43,9 +44,10 @@ final class NASClient: ObservableObject {
     @Published var wolDevices: [NASWOLDevice] = []
     @Published var easyTierStatus: NASEasyTierSummary?
     @Published var wolError: String?
+    @Published var activeTransferRoute: String = ""
 
     static let publicDomainURL = "https://nas.op0527.asia"
-    static let lanDefaultURL = "http://192.168.0.25:8090"
+    static let lanDefaultURL = "http://192.168.0.2:8090"
     static let mdnsDefaultURL = "http://orangepizero3.local:8090"
 
     private static let urlKey = "xiaoo_nas_server_url_v1"
@@ -53,12 +55,16 @@ final class NASClient: ObservableObject {
     private static let migratedDomainKey = "xiaoo_nas_migrated_public_domain_v1"
 
     private let session: URLSession
+    private let transferSession: URLSession
+    private let probeSession: URLSession
+    private var cachedFastTransferBaseURL: String?
+    private var cachedFastTransferCheckedAt: Date = .distantPast
 
     init() {
         var initialURL = UserDefaults.standard.string(forKey: Self.urlKey) ?? Self.publicDomainURL
         if !UserDefaults.standard.bool(forKey: Self.migratedDomainKey) {
             UserDefaults.standard.set(true, forKey: Self.migratedDomainKey)
-            if initialURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || initialURL == Self.lanDefaultURL {
+            if initialURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || initialURL == Self.lanDefaultURL || initialURL == "http://192.168.0.25:8090" {
                 initialURL = Self.publicDomainURL
                 UserDefaults.standard.set(initialURL, forKey: Self.urlKey)
             }
@@ -72,6 +78,19 @@ final class NASClient: ObservableObject {
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 600
         self.session = URLSession(configuration: cfg)
+
+        let transferCfg = URLSessionConfiguration.default
+        transferCfg.timeoutIntervalForRequest = 180
+        transferCfg.timeoutIntervalForResource = 1800
+        transferCfg.waitsForConnectivity = true
+        transferCfg.httpMaximumConnectionsPerHost = 2
+        self.transferSession = URLSession(configuration: transferCfg)
+
+        let probeCfg = URLSessionConfiguration.ephemeral
+        probeCfg.timeoutIntervalForRequest = 1.5
+        probeCfg.timeoutIntervalForResource = 2.0
+        probeCfg.waitsForConnectivity = false
+        self.probeSession = URLSession(configuration: probeCfg)
     }
 
     var normalizedBaseURL: String {
@@ -83,6 +102,85 @@ final class NASClient: ObservableObject {
             throw NASClientError.invalidURL
         }
         return url
+    }
+
+    private func makeTransferURL(_ pathAndQuery: String, baseURL: String) throws -> URL {
+        guard let url = URL(string: "\(baseURL)\(pathAndQuery)") else {
+            throw NASClientError.invalidURL
+        }
+        return url
+    }
+
+    private func invalidateTransferRouteCache() {
+        cachedFastTransferBaseURL = nil
+        cachedFastTransferCheckedAt = .distantPast
+    }
+
+    private static func isPrivateOrLocalHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h.hasPrefix("192.168.")
+            || h.hasPrefix("10.")
+            || h.hasPrefix("172.")
+            || h.hasSuffix(".local")
+            || h == "localhost"
+            || h == "127.0.0.1"
+    }
+
+    private func resolveFastTransferBaseURL(forceRefresh: Bool = false) async -> String {
+        let configured = normalizedBaseURL
+        if let host = URL(string: configured)?.host, Self.isPrivateOrLocalHost(host) {
+            activeTransferRoute = "局域网直连"
+            return configured
+        }
+
+        if !forceRefresh,
+           let cached = cachedFastTransferBaseURL,
+           Date().timeIntervalSince(cachedFastTransferCheckedAt) < 60 {
+            let isLAN = URL(string: cached)?.host.map(Self.isPrivateOrLocalHost) ?? false
+            activeTransferRoute = isLAN ? "局域网直连" : "公网域名"
+            return cached
+        }
+
+        var candidates: [String] = []
+        if let st = status, Self.isPrivateOrLocalHost(st.ip) {
+            candidates.append("http://\(st.ip):\(st.port)")
+        }
+        if !candidates.contains(Self.lanDefaultURL) {
+            candidates.append(Self.lanDefaultURL)
+        }
+
+        for cand in candidates {
+            guard let healthURL = URL(string: "\(cand)/api/v1/health") else { continue }
+            var req = URLRequest(url: healthURL)
+            req.timeoutInterval = 1.5
+            if let (data, resp) = try? await probeSession.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               http.statusCode == 200,
+               let text = String(data: data, encoding: .utf8),
+               text.contains("xiaoo-nas") {
+                cachedFastTransferBaseURL = cand
+                cachedFastTransferCheckedAt = Date()
+                activeTransferRoute = "局域网直连"
+                return cand
+            }
+        }
+
+        cachedFastTransferBaseURL = configured
+        cachedFastTransferCheckedAt = Date()
+        activeTransferRoute = "公网域名"
+        return configured
+    }
+
+    private func isTransientUploadError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     private func encodeQueryValue(_ value: String) -> String {
@@ -179,6 +277,8 @@ final class NASClient: ObservableObject {
         wolDevices = []
         easyTierStatus = nil
         wolError = nil
+        activeTransferRoute = ""
+        invalidateTransferRouteCache()
         isOnline = false
     }
 
@@ -312,13 +412,15 @@ final class NASClient: ObservableObject {
         let fileName = customFileName ?? fileURL.lastPathComponent
         let rel = targetDir.isEmpty ? fileName : "\(targetDir)/\(fileName)"
         let q = encodeQueryValue(rel)
-        let url = try makeURL("/api/v1/docs/file?path=\(q)")
+        let baseURL = await resolveFastTransferBaseURL()
+        let url = try makeTransferURL("/api/v1/docs/file?path=\(q)", baseURL: baseURL)
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
+        req.timeoutInterval = 180
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await session.upload(for: req, fromFile: fileURL)
+        let (data, response) = try await transferSession.upload(for: req, fromFile: fileURL)
         guard let http = response as? HTTPURLResponse else { throw NASClientError.invalidResponse }
         if http.statusCode == 401 {
             token = ""
@@ -384,13 +486,15 @@ final class NASClient: ObservableObject {
     }
 
     private func streamDownloadToTemp(path: String, fileName: String) async throws -> URL {
-        let url = try makeURL(path)
+        let baseURL = await resolveFastTransferBaseURL()
+        let url = try makeTransferURL(path, baseURL: baseURL)
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
+        req.timeoutInterval = 180
         if !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (tempDownloadedURL, response) = try await session.download(for: req)
+        let (tempDownloadedURL, response) = try await transferSession.download(for: req)
         guard let http = response as? HTTPURLResponse else {
             try? FileManager.default.removeItem(at: tempDownloadedURL)
             throw NASClientError.invalidResponse
@@ -427,7 +531,118 @@ final class NASClient: ObservableObject {
         return try await streamDownloadToTemp(path: "/api/v1/photos/\(photoID)/live", fileName: lvName)
     }
 
-    /// 流式构造 multipart 临时文件并上传（避免大视频加载进内存导致 OOM；实况图附带配对 .mov）
+    nonisolated private static func buildPhotoMultipartFile(
+        boundary: String,
+        fileURL: URL,
+        origName: String,
+        assetID: String,
+        mediaType: String,
+        takenAtISO: String,
+        width: Int,
+        height: Int,
+        duration: Double,
+        sha256: String,
+        deviceName: String,
+        thumbJPEGData: Data?,
+        liveVideoFileURL: URL?,
+        liveVideoOrigName: String?,
+        liveVideoSHA256: String?
+    ) throws -> (url: URL, size: Int64) {
+        let multipartFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nas_mp_\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: multipartFile.path, contents: nil)
+
+        do {
+            let handle = try FileHandle(forWritingTo: multipartFile)
+            var didClose = false
+            defer {
+                if !didClose {
+                    try? handle.close()
+                }
+            }
+
+            func appendField(_ name: String, _ value: String) throws {
+                var s = "--\(boundary)\r\n"
+                s += "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n"
+                s += "\(value)\r\n"
+                try handle.write(contentsOf: Data(s.utf8))
+            }
+
+            func streamFilePart(fieldName: String, fileName: String, contentType: String, sourceURL: URL) throws {
+                let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
+                var header = "--\(boundary)\r\n"
+                header += "Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeName)\"\r\n"
+                header += "Content-Type: \(contentType)\r\n\r\n"
+                try handle.write(contentsOf: Data(header.utf8))
+
+                let reader = try FileHandle(forReadingFrom: sourceURL)
+                defer { try? reader.close() }
+                while true {
+                    let chunk = try reader.read(upToCount: 262_144) ?? Data()
+                    if chunk.isEmpty { break }
+                    try handle.write(contentsOf: chunk)
+                }
+                try handle.write(contentsOf: Data("\r\n".utf8))
+            }
+
+            try appendField("asset_id", assetID)
+            try appendField("orig_name", origName)
+            try appendField("media_type", mediaType)
+            try appendField("taken_at", takenAtISO)
+            try appendField("width", "\(width)")
+            try appendField("height", "\(height)")
+            try appendField("duration", String(format: "%.2f", duration))
+            try appendField("sha256", sha256)
+            try appendField("device_name", deviceName)
+
+            if let lvSHA = liveVideoSHA256, !lvSHA.isEmpty {
+                try appendField("live_video_sha256", lvSHA)
+            }
+            if let lvName = liveVideoOrigName, !lvName.isEmpty {
+                try appendField("live_video_name", lvName)
+            }
+
+            if let thumbData = thumbJPEGData, !thumbData.isEmpty {
+                var thHeader = "--\(boundary)\r\n"
+                thHeader += "Content-Disposition: form-data; name=\"thumb\"; filename=\"thumb.jpg\"\r\n"
+                thHeader += "Content-Type: image/jpeg\r\n\r\n"
+                try handle.write(contentsOf: Data(thHeader.utf8))
+                try handle.write(contentsOf: thumbData)
+                try handle.write(contentsOf: Data("\r\n".utf8))
+            }
+
+            try streamFilePart(
+                fieldName: "file",
+                fileName: origName,
+                contentType: "application/octet-stream",
+                sourceURL: fileURL
+            )
+
+            if let liveVideoFileURL {
+                let lvName = liveVideoOrigName ?? "live.mov"
+                try streamFilePart(
+                    fieldName: "live_video",
+                    fileName: lvName,
+                    contentType: "video/quicktime",
+                    sourceURL: liveVideoFileURL
+                )
+            }
+
+            try handle.write(contentsOf: Data("--\(boundary)--\r\n".utf8))
+            try handle.synchronize()
+            try handle.close()
+            didClose = true
+
+            let attrs = try FileManager.default.attributesOfItem(atPath: multipartFile.path)
+            let totalSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            return (multipartFile, totalSize)
+        } catch {
+            try? FileManager.default.removeItem(at: multipartFile)
+            throw error
+        }
+    }
+
+    /// 后台线程构造 multipart 临时文件并上传（180s 超时 + 局域网直连优先 + 瞬态超时自动重试）
     func uploadPhotoFile(
         fileURL: URL,
         origName: String,
@@ -444,103 +659,90 @@ final class NASClient: ObservableObject {
         liveVideoSHA256: String? = nil
     ) async throws -> NASPhotoUploadResponse {
         let boundary = "XiaoONASBoundary-\(UUID().uuidString)"
-        let multipartFile = FileManager.default.temporaryDirectory.appendingPathComponent("nas_mp_\(UUID().uuidString).tmp")
-        FileManager.default.createFile(atPath: multipartFile.path, contents: nil)
+        let deviceName = UIDevice.current.name
+        let authToken = token
+
+        let built = try await Task.detached(priority: .utility) {
+            try Self.buildPhotoMultipartFile(
+                boundary: boundary,
+                fileURL: fileURL,
+                origName: origName,
+                assetID: assetID,
+                mediaType: mediaType,
+                takenAtISO: takenAtISO,
+                width: width,
+                height: height,
+                duration: duration,
+                sha256: sha256,
+                deviceName: deviceName,
+                thumbJPEGData: thumbJPEGData,
+                liveVideoFileURL: liveVideoFileURL,
+                liveVideoOrigName: liveVideoOrigName,
+                liveVideoSHA256: liveVideoSHA256
+            )
+        }.value
+        let multipartFile = built.url
+        let multipartSize = built.size
         defer {
             try? FileManager.default.removeItem(at: multipartFile)
         }
 
-        let handle = try FileHandle(forWritingTo: multipartFile)
-        defer {
-            try? handle.close()
-        }
+        let maxAttempts = 2
+        var lastErr: Error?
 
-        func appendField(_ name: String, _ value: String) throws {
-            var s = "--\(boundary)\r\n"
-            s += "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n"
-            s += "\(value)\r\n"
-            try handle.write(contentsOf: Data(s.utf8))
-        }
-
-        func streamFilePart(fieldName: String, fileName: String, contentType: String, sourceURL: URL) throws {
-            let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
-            var header = "--\(boundary)\r\n"
-            header += "Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeName)\"\r\n"
-            header += "Content-Type: \(contentType)\r\n\r\n"
-            try handle.write(contentsOf: Data(header.utf8))
-
-            let reader = try FileHandle(forReadingFrom: sourceURL)
-            defer { try? reader.close() }
-            while true {
-                let chunk = try reader.read(upToCount: 262_144) ?? Data()
-                if chunk.isEmpty { break }
-                try handle.write(contentsOf: chunk)
+        for attempt in 1...maxAttempts {
+            let baseURL: String
+            if attempt == 1 {
+                baseURL = await resolveFastTransferBaseURL()
+            } else {
+                invalidateTransferRouteCache()
+                baseURL = normalizedBaseURL
+                activeTransferRoute = URL(string: baseURL)?.host.map(Self.isPrivateOrLocalHost) == true ? "局域网直连" : "公网域名"
             }
-            try handle.write(contentsOf: Data("\r\n".utf8))
+
+            let url = try makeTransferURL("/api/v1/photos/upload", baseURL: baseURL)
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 180
+            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            if multipartSize > 0 {
+                req.setValue("\(multipartSize)", forHTTPHeaderField: "Content-Length")
+            }
+
+            do {
+                let (data, response) = try await transferSession.upload(for: req, fromFile: multipartFile)
+                guard let http = response as? HTTPURLResponse else {
+                    throw NASClientError.invalidResponse
+                }
+                if http.statusCode == 401 {
+                    token = ""
+                    throw NASClientError.unauthorized
+                }
+                if (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504), attempt < maxAttempts {
+                    lastErr = NASClientError.serverError("网关暂忙 (\(http.statusCode))")
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+                if !(200...299).contains(http.statusCode) {
+                    throw NASClientError.serverError(parseServerError(data) ?? "照片上传失败 (\(http.statusCode))")
+                }
+                return try JSONDecoder().decode(NASPhotoUploadResponse.self, from: data)
+            } catch {
+                if error is NASClientError {
+                    throw error
+                }
+                lastErr = error
+                if attempt < maxAttempts && isTransientUploadError(error) {
+                    invalidateTransferRouteCache()
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+                throw error
+            }
         }
 
-        try appendField("asset_id", assetID)
-        try appendField("orig_name", origName)
-        try appendField("media_type", mediaType)
-        try appendField("taken_at", takenAtISO)
-        try appendField("width", "\(width)")
-        try appendField("height", "\(height)")
-        try appendField("duration", String(format: "%.2f", duration))
-        try appendField("sha256", sha256)
-        try appendField("device_name", UIDevice.current.name)
-
-        if let lvSHA = liveVideoSHA256, !lvSHA.isEmpty {
-            try appendField("live_video_sha256", lvSHA)
-        }
-        if let lvName = liveVideoOrigName, !lvName.isEmpty {
-            try appendField("live_video_name", lvName)
-        }
-
-        if let thumbData = thumbJPEGData, !thumbData.isEmpty {
-            var thHeader = "--\(boundary)\r\n"
-            thHeader += "Content-Disposition: form-data; name=\"thumb\"; filename=\"thumb.jpg\"\r\n"
-            thHeader += "Content-Type: image/jpeg\r\n\r\n"
-            try handle.write(contentsOf: Data(thHeader.utf8))
-            try handle.write(contentsOf: thumbData)
-            try handle.write(contentsOf: Data("\r\n".utf8))
-        }
-
-        try streamFilePart(
-            fieldName: "file",
-            fileName: origName,
-            contentType: "application/octet-stream",
-            sourceURL: fileURL
-        )
-
-        if let liveVideoFileURL {
-            let lvName = liveVideoOrigName ?? "live.mov"
-            try streamFilePart(
-                fieldName: "live_video",
-                fileName: lvName,
-                contentType: "video/quicktime",
-                sourceURL: liveVideoFileURL
-            )
-        }
-
-        try handle.write(contentsOf: Data("--\(boundary)--\r\n".utf8))
-        try handle.synchronize()
-
-        let url = try makeURL("/api/v1/photos/upload")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-
-        let (data, response) = try await session.upload(for: req, fromFile: multipartFile)
-        guard let http = response as? HTTPURLResponse else { throw NASClientError.invalidResponse }
-        if http.statusCode == 401 {
-            token = ""
-            throw NASClientError.unauthorized
-        }
-        if !(200...299).contains(http.statusCode) {
-            throw NASClientError.serverError(parseServerError(data) ?? "照片上传失败 (\(http.statusCode))")
-        }
-        return try JSONDecoder().decode(NASPhotoUploadResponse.self, from: data)
+        throw lastErr ?? NASClientError.invalidResponse
     }
 
     // MARK: - XiaoO App Backups on NAS
