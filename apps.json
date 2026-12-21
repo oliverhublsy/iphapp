@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.38",
+          "buildVersion": "38",
+          "date": "2026-12-21T03:28:58Z",
+          "localizedDescription": "新增远程一键开机(WOL)、多格式文档查看编辑、修复预览闪烁及目录返回手势",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-38/HelloiPhone.ipa",
+          "size": 2131455,
+          "sha256": "8c5234039a13d14a242a372d03d06870e95a5eb0ab96177c49f35f681f0278d5",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.37",
           "buildVersion": "37",
           "date": "2026-12-19T16:13:00Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-29/HelloiPhone.ipa",
           "size": 915133,
           "sha256": "011d4340b5b5ec8c86e92773b2602549ecacf3f53741188d6728145add53011f",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.28",
-          "buildVersion": "28",
-          "date": "2026-12-16T06:58:19Z",
-          "localizedDescription": "Switch weather source to AMap weather API with 1-hour auto refresh",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-28/HelloiPhone.ipa",
-          "size": 902046,
-          "sha256": "2e897626548a2b973dd27a5f6701555a0a4f0db982384ba693e9cf3b449a6711",
           "minOSVersion": "17.0"
         }
       ],
