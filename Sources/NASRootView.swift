@@ -667,6 +667,8 @@ private struct NASPhotosPanel: View {
     @State private var remoteTotalBytes: Int64 = 0
     @State private var page = 1
     @State private var showCleanupSheet = false
+    @State private var showSelectUploadSheet = false
+    @State private var pickedUploadItems: [PhotosPickerItem] = []
     @State private var selectedPhoto: NASPhotoItem?
 
     private let columns = [
@@ -757,6 +759,38 @@ private struct NASPhotosPanel: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .disabled(photoBackup.isScanning)
+                    }
+
+                    // 单选 / 多选自选上传入口
+                    HStack(spacing: 8) {
+                        PhotosPicker(
+                            selection: $pickedUploadItems,
+                            maxSelectionCount: nil,
+                            matching: photoBackup.includeVideos ? .any(of: [.images, .videos]) : .images,
+                            photoLibrary: .shared()
+                        ) {
+                            Label("系统相册挑图", systemImage: "photo.on.rectangle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.10))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
+
+                        Button {
+                            showSelectUploadSheet = true
+                        } label: {
+                            Label("勾选待备份", systemImage: "checkmark.square.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BLEPalette.accentBlue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(BLEPalette.accentBlue.opacity(0.16))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
                     }
 
                     if !photoBackup.backedUpItems.isEmpty {
@@ -857,6 +891,25 @@ private struct NASPhotosPanel: View {
         .task {
             await loadRemotePhotos(reset: true)
         }
+        .onChange(of: pickedUploadItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let picks = newItems
+            pickedUploadItems = []
+            Task {
+                await photoBackup.uploadPickedPhotos(picks, client: nasClient)
+                await loadRemotePhotos(reset: true)
+                await nasClient.refreshStatus()
+            }
+        }
+        .sheet(isPresented: $showSelectUploadSheet) {
+            NASLocalPhotoSelectSheet(nasClient: nasClient, photoBackup: photoBackup) { selected in
+                Task {
+                    await photoBackup.backupSelectedItems(selected, client: nasClient)
+                    await loadRemotePhotos(reset: true)
+                    await nasClient.refreshStatus()
+                }
+            }
+        }
         .sheet(isPresented: $showCleanupSheet) {
             NASPhotoCleanupSheet(nasClient: nasClient, photoBackup: photoBackup)
         }
@@ -898,6 +951,199 @@ private struct NASPhotosPanel: View {
             remoteTotalCount = resp.filtered_total
             remoteTotalBytes = resp.total_bytes
         } catch {}
+    }
+}
+
+// MARK: - 单选 / 多选自选照片上传弹窗
+private struct NASLocalPhotoSelectSheet: View {
+    enum FilterMode: String, CaseIterable, Identifiable {
+        case pending
+        case all
+        var id: String { rawValue }
+    }
+
+    @ObservedObject var nasClient: NASClient
+    @ObservedObject var photoBackup: PhotoBackupManager
+    let onUploadSelected: ([LocalPhotoItem]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var filterMode: FilterMode = .pending
+    @State private var selectedIDs: Set<String> = []
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6)
+    ]
+
+    private var visibleItems: [LocalPhotoItem] {
+        switch filterMode {
+        case .pending: return photoBackup.pendingItems
+        case .all: return photoBackup.allLocalItems
+        }
+    }
+
+    private var selectedItems: [LocalPhotoItem] {
+        photoBackup.allLocalItems.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var selectedBytes: Int64 {
+        selectedItems.reduce(0) { $0 + $1.estimatedSize }
+    }
+
+    private var allVisibleSelected: Bool {
+        !visibleItems.isEmpty && visibleItems.allSatisfy { selectedIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                BLEPalette.background.ignoresSafeArea()
+
+                VStack(spacing: 10) {
+                    Picker("筛选", selection: $filterMode) {
+                        Text("待备份 (\(photoBackup.pendingItems.count))").tag(FilterMode.pending)
+                        Text("全部本地 (\(photoBackup.allLocalItems.count))").tag(FilterMode.all)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+
+                    HStack {
+                        Text("点击照片或视频单选/多选（已选 \(selectedItems.count) 项）")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                        Spacer()
+                        Button(allVisibleSelected ? "取消全选" : "全选当前") {
+                            let visibleIDs = Set(visibleItems.map(\.id))
+                            if allVisibleSelected {
+                                selectedIDs.subtract(visibleIDs)
+                            } else {
+                                selectedIDs.formUnion(visibleIDs)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BLEPalette.accentBlue)
+                        .disabled(visibleItems.isEmpty)
+                    }
+                    .padding(.horizontal, 14)
+
+                    if photoBackup.isScanning {
+                        Spacer()
+                        ProgressView("正在扫描相册并比对已备份清单...")
+                            .tint(BLEPalette.accentBlue)
+                            .foregroundStyle(BLEPalette.labelGray)
+                        Spacer()
+                    } else if visibleItems.isEmpty {
+                        Spacer()
+                        Text(filterMode == .pending ? "当前没有待备份的照片，可切换到「全部本地」挑选。" : "未读取到本地照片或视频，请检查相册权限。")
+                            .font(.caption)
+                            .foregroundStyle(BLEPalette.labelGray)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: columns, spacing: 6) {
+                                ForEach(visibleItems) { item in
+                                    let isSelected = selectedIDs.contains(item.id)
+                                    let isBackedUp = photoBackup.backedUpAssetIDs.contains(item.id)
+                                    Button {
+                                        if isSelected {
+                                            selectedIDs.remove(item.id)
+                                        } else {
+                                            selectedIDs.insert(item.id)
+                                        }
+                                    } label: {
+                                        ZStack(alignment: .topTrailing) {
+                                            PHAssetThumbView(asset: item.asset)
+                                                .frame(height: 106)
+                                                .frame(maxWidth: .infinity)
+                                                .clipped()
+                                                .opacity(isSelected ? 1.0 : 0.72)
+
+                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                .font(.title3)
+                                                .foregroundStyle(isSelected ? BLEPalette.accentBlue : Color.white)
+                                                .padding(6)
+                                        }
+                                        .overlay(alignment: .topLeading) {
+                                            if isBackedUp {
+                                                Text("已备份")
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.green.opacity(0.85))
+                                                    .clipShape(Capsule())
+                                                    .padding(4)
+                                            }
+                                        }
+                                        .overlay(alignment: .bottomLeading) {
+                                            Text(nasFormatBytes(item.estimatedSize))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color.black.opacity(0.65))
+                                                .clipShape(Capsule())
+                                                .padding(4)
+                                        }
+                                        .overlay(alignment: .bottomTrailing) {
+                                            if item.isVideo {
+                                                Image(systemName: "play.circle.fill")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.white)
+                                                    .padding(5)
+                                            }
+                                        }
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(isSelected ? BLEPalette.accentBlue : Color.clear, lineWidth: 2.5)
+                                        }
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                        }
+                    }
+
+                    Button {
+                        let chosen = selectedItems
+                        dismiss()
+                        onUploadSelected(chosen)
+                    } label: {
+                        Text("上传所选 \(selectedItems.count) 项（\(nasFormatBytes(selectedBytes))）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(selectedItems.isEmpty || photoBackup.isBackingUp ? Color.gray : BLEPalette.accentBlue)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .disabled(selectedItems.isEmpty || photoBackup.isBackingUp)
+                    .padding(14)
+                }
+            }
+            .navigationTitle("选择要上传的照片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task {
+                if photoBackup.allLocalItems.isEmpty {
+                    await photoBackup.requestPermissionAndScan(client: nasClient)
+                }
+                if photoBackup.pendingItems.isEmpty && !photoBackup.allLocalItems.isEmpty {
+                    filterMode = .all
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 

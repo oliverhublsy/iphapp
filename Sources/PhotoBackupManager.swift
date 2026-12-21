@@ -1,8 +1,30 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import Photos
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct PickedVideoFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { video in
+            SentTransferredFile(video.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("xiaoo_picked_vid_\(UUID().uuidString).\(ext)")
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
 
 struct LocalPhotoItem: Identifiable {
     let id: String              // PHAsset.localIdentifier
@@ -148,6 +170,7 @@ final class PhotoBackupManager: ObservableObject {
             lastError = "请先连接并登录香橙派个人服务器"
             return
         }
+        guard !isBackingUp else { return }
         if allLocalItems.isEmpty {
             await requestPermissionAndScan(client: client)
         }
@@ -156,7 +179,204 @@ final class PhotoBackupManager: ObservableObject {
             statusMessage = "所有照片均已备份到香橙派 NAS，无需重复上传"
             return
         }
+        await runBackupQueue(queue, client: client, modeTitle: "备份")
+    }
 
+    func backupSelectedItems(_ items: [LocalPhotoItem], client: NASClient) async {
+        guard client.isAuthenticated else {
+            lastError = "请先连接并登录香橙派个人服务器"
+            return
+        }
+        guard !isBackingUp else { return }
+        guard !items.isEmpty else {
+            statusMessage = "请先选择要上传的照片或视频"
+            return
+        }
+        await runBackupQueue(items, client: client, modeTitle: "自选上传")
+    }
+
+    func uploadPickedPhotos(_ pickerItems: [PhotosPickerItem], client: NASClient) async {
+        guard client.isAuthenticated else {
+            lastError = "请先连接并登录香橙派个人服务器"
+            return
+        }
+        guard !isBackingUp, !pickerItems.isEmpty else { return }
+
+        cancelRequested = false
+        isBackingUp = true
+        lastError = nil
+        progressCurrent = 0
+        progressTotal = pickerItems.count
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            isBackingUp = false
+            currentFileName = ""
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+
+        var uploadedCount = 0
+        var dupCount = 0
+        var failedCount = 0
+
+        let isoFormatter = ISO8601DateFormatter()
+        isoFormatter.formatOptions = [.withInternetDateTime]
+
+        for (idx, pickerItem) in pickerItems.enumerated() {
+            if cancelRequested {
+                statusMessage = "已暂停自选上传：成功 \(uploadedCount + dupCount) 项，剩余 \(pickerItems.count - idx) 项"
+                return
+            }
+
+            progressCurrent = idx + 1
+            currentFileName = "所选项目 \(progressCurrent)"
+            statusMessage = "正在自选上传 (\(progressCurrent)/\(progressTotal))..."
+
+            // 路径 A：优先通过 itemIdentifier 读取原始 PHAsset（100% 无损原文件）
+            if let localID = pickerItem.itemIdentifier,
+               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
+                let resources = PHAssetResource.assetResources(for: asset)
+                let primary = Self.pickPrimaryResource(from: resources, isVideo: asset.mediaType == .video)
+                let fname = primary?.originalFilename ?? (asset.mediaType == .video ? "video.mov" : "photo.jpg")
+                let sizeVal = (primary?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                let localItem = LocalPhotoItem(
+                    id: asset.localIdentifier,
+                    asset: asset,
+                    origName: fname,
+                    estimatedSize: sizeVal,
+                    isVideo: asset.mediaType == .video,
+                    creationDate: asset.creationDate,
+                    isBackedUp: backedUpAssetIDs.contains(asset.localIdentifier)
+                )
+                currentFileName = fname
+                statusMessage = "正在自选上传 (\(progressCurrent)/\(progressTotal)): \(fname)"
+
+                switch await uploadSingleLocalItem(localItem, client: client, isoFormatter: isoFormatter) {
+                case .uploaded:
+                    uploadedCount += 1
+                case .duplicate:
+                    dupCount += 1
+                case .failed:
+                    failedCount += 1
+                }
+                continue
+            }
+
+            // 路径 B：无完整 PHAsset 权限时，回退至 Transferable 导出并流式上传
+            do {
+                let isVideo = pickerItem.supportedContentTypes.contains {
+                    $0.conforms(to: .movie) || $0.conforms(to: .video)
+                }
+
+                let tempURL: URL
+                let origName: String
+                let width: Int
+                let height: Int
+                let duration: Double
+                let thumbData: Data?
+                let mediaType: String
+
+                if isVideo {
+                    guard let pickedVideo = try await pickerItem.loadTransferable(type: PickedVideoFile.self) else {
+                        failedCount += 1
+                        lastError = "第 \(progressCurrent) 项视频读取失败"
+                        continue
+                    }
+                    tempURL = pickedVideo.url
+                    let ext = tempURL.pathExtension.isEmpty ? "mov" : tempURL.pathExtension
+                    origName = "picked_\(Int(Date().timeIntervalSince1970))_\(idx).\(ext)"
+                    mediaType = "video"
+
+                    let avAsset = AVURLAsset(url: tempURL)
+                    let cmDur = (try? await avAsset.load(.duration)) ?? .zero
+                    duration = cmDur.seconds.isFinite && cmDur.seconds > 0 ? cmDur.seconds : 0
+                    if let track = try? await avAsset.loadTracks(withMediaType: .video).first,
+                       let natural = try? await track.load(.naturalSize) {
+                        width = Int(abs(natural.width).rounded())
+                        height = Int(abs(natural.height).rounded())
+                    } else {
+                        width = 0
+                        height = 0
+                    }
+                    thumbData = Self.generateVideoThumbnail(from: avAsset)
+                } else {
+                    guard let data = try await pickerItem.loadTransferable(type: Data.self) else {
+                        failedCount += 1
+                        lastError = "第 \(progressCurrent) 项图片读取失败"
+                        continue
+                    }
+                    let preferredExt = pickerItem.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    let safeExt = preferredExt.isEmpty ? "jpg" : preferredExt
+                    origName = "picked_\(Int(Date().timeIntervalSince1970))_\(idx).\(safeExt)"
+                    tempURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("xiaoo_picked_img_\(UUID().uuidString).\(safeExt)")
+                    try data.write(to: tempURL, options: .atomic)
+                    mediaType = "image"
+                    duration = 0
+
+                    if let uiImage = UIImage(data: data) {
+                        width = Int((uiImage.size.width * uiImage.scale).rounded())
+                        height = Int((uiImage.size.height * uiImage.scale).rounded())
+                        thumbData = Self.resizedJPEGThumbnail(from: uiImage, maxSide: 480)
+                    } else {
+                        width = 0
+                        height = 0
+                        thumbData = nil
+                    }
+                }
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+
+                currentFileName = origName
+                statusMessage = "正在自选上传 (\(progressCurrent)/\(progressTotal)): \(origName)"
+
+                let localSHA = try Self.streamingSHA256(fileURL: tempURL)
+                let assetID = pickerItem.itemIdentifier ?? "picker_\(localSHA.prefix(16))"
+                let takenISO = isoFormatter.string(from: Date())
+
+                let resp = try await client.uploadPhotoFile(
+                    fileURL: tempURL,
+                    origName: origName,
+                    assetID: assetID,
+                    mediaType: mediaType,
+                    takenAtISO: takenISO,
+                    width: width,
+                    height: height,
+                    duration: duration,
+                    sha256: localSHA,
+                    thumbJPEGData: thumbData
+                )
+
+                if resp.verified && resp.sha256.lowercased() == localSHA.lowercased() {
+                    if let realID = pickerItem.itemIdentifier {
+                        backedUpAssetIDs.insert(realID)
+                        if let pos = allLocalItems.firstIndex(where: { $0.id == realID }) {
+                            allLocalItems[pos].isBackedUp = true
+                        }
+                    }
+                    if resp.status == "duplicate" {
+                        dupCount += 1
+                    } else {
+                        uploadedCount += 1
+                    }
+                } else {
+                    failedCount += 1
+                    lastError = "\(origName) 校验未通过"
+                }
+            } catch {
+                failedCount += 1
+                lastError = "第 \(progressCurrent) 项: \(error.localizedDescription)"
+            }
+        }
+
+        statusMessage = "自选上传结束：新上传 \(uploadedCount) 项 · 秒传去重 \(dupCount) 项 · 失败 \(failedCount) 项"
+    }
+
+    private enum SingleUploadOutcome {
+        case uploaded
+        case duplicate
+        case failed
+    }
+
+    private func runBackupQueue(_ queue: [LocalPhotoItem], client: NASClient, modeTitle: String) async {
         cancelRequested = false
         isBackingUp = true
         lastError = nil
@@ -178,55 +398,66 @@ final class PhotoBackupManager: ObservableObject {
 
         for (idx, item) in queue.enumerated() {
             if cancelRequested {
-                statusMessage = "已暂停备份：成功 \(uploadedCount + dupCount) 项，剩余 \(queue.count - idx) 项"
+                statusMessage = "已暂停\(modeTitle)：成功 \(uploadedCount + dupCount) 项，剩余 \(queue.count - idx) 项"
                 return
             }
             progressCurrent = idx + 1
             currentFileName = item.origName
-            statusMessage = "正在备份 (\(progressCurrent)/\(progressTotal)): \(item.origName)"
+            statusMessage = "正在\(modeTitle) (\(progressCurrent)/\(progressTotal)): \(item.origName)"
 
-            do {
-                let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName)
-                defer { try? FileManager.default.removeItem(at: exportedURL) }
-
-                let localSHA = try Self.streamingSHA256(fileURL: exportedURL)
-                let thumbData = await Self.generateJPEGThumbnail(for: item.asset)
-                let takenISO = item.creationDate.map { isoFormatter.string(from: $0) } ?? isoFormatter.string(from: Date())
-
-                let resp = try await client.uploadPhotoFile(
-                    fileURL: exportedURL,
-                    origName: item.origName,
-                    assetID: item.id,
-                    mediaType: item.isVideo ? "video" : "image",
-                    takenAtISO: takenISO,
-                    width: item.asset.pixelWidth,
-                    height: item.asset.pixelHeight,
-                    duration: item.asset.duration,
-                    sha256: localSHA,
-                    thumbJPEGData: thumbData
-                )
-
-                if resp.verified && resp.sha256.lowercased() == localSHA.lowercased() {
-                    backedUpAssetIDs.insert(item.id)
-                    if let pos = allLocalItems.firstIndex(where: { $0.id == item.id }) {
-                        allLocalItems[pos].isBackedUp = true
-                    }
-                    if resp.status == "duplicate" {
-                        dupCount += 1
-                    } else {
-                        uploadedCount += 1
-                    }
-                } else {
-                    failedCount += 1
-                    lastError = "\(item.origName) 校验未通过"
-                }
-            } catch {
+            switch await uploadSingleLocalItem(item, client: client, isoFormatter: isoFormatter) {
+            case .uploaded:
+                uploadedCount += 1
+            case .duplicate:
+                dupCount += 1
+            case .failed:
                 failedCount += 1
-                lastError = "\(item.origName): \(error.localizedDescription)"
             }
         }
 
-        statusMessage = "备份结束：新上传 \(uploadedCount) 项 · 秒传去重 \(dupCount) 项 · 失败 \(failedCount) 项"
+        statusMessage = "\(modeTitle)结束：新上传 \(uploadedCount) 项 · 秒传去重 \(dupCount) 项 · 失败 \(failedCount) 项"
+    }
+
+    private func uploadSingleLocalItem(
+        _ item: LocalPhotoItem,
+        client: NASClient,
+        isoFormatter: ISO8601DateFormatter
+    ) async -> SingleUploadOutcome {
+        do {
+            let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName)
+            defer { try? FileManager.default.removeItem(at: exportedURL) }
+
+            let localSHA = try Self.streamingSHA256(fileURL: exportedURL)
+            let thumbData = await Self.generateJPEGThumbnail(for: item.asset)
+            let takenISO = item.creationDate.map { isoFormatter.string(from: $0) } ?? isoFormatter.string(from: Date())
+
+            let resp = try await client.uploadPhotoFile(
+                fileURL: exportedURL,
+                origName: item.origName,
+                assetID: item.id,
+                mediaType: item.isVideo ? "video" : "image",
+                takenAtISO: takenISO,
+                width: item.asset.pixelWidth,
+                height: item.asset.pixelHeight,
+                duration: item.asset.duration,
+                sha256: localSHA,
+                thumbJPEGData: thumbData
+            )
+
+            if resp.verified && resp.sha256.lowercased() == localSHA.lowercased() {
+                backedUpAssetIDs.insert(item.id)
+                if let pos = allLocalItems.firstIndex(where: { $0.id == item.id }) {
+                    allLocalItems[pos].isBackedUp = true
+                }
+                return resp.status == "duplicate" ? .duplicate : .uploaded
+            } else {
+                lastError = "\(item.origName) 校验未通过"
+                return .failed
+            }
+        } catch {
+            lastError = "\(item.origName): \(error.localizedDescription)"
+            return .failed
+        }
     }
 
     func cancelBackup() {
@@ -323,5 +554,27 @@ final class PhotoBackupManager: ObservableObject {
                 cont.resume(returning: image?.jpegData(compressionQuality: 0.78))
             }
         }
+    }
+
+    nonisolated private static func resizedJPEGThumbnail(from image: UIImage, maxSide: CGFloat) -> Data? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return image.jpegData(compressionQuality: 0.78) }
+        let ratio = min(1.0, maxSide / max(size.width, size.height))
+        let target = CGSize(width: max(1, (size.width * ratio).rounded()), height: max(1, (size.height * ratio).rounded()))
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let scaled = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return scaled.jpegData(compressionQuality: 0.78)
+    }
+
+    nonisolated private static func generateVideoThumbnail(from asset: AVAsset) -> Data? {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        if let cgImg = try? generator.copyCGImage(at: .zero, actualTime: nil) {
+            return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.78)
+        }
+        return nil
     }
 }
