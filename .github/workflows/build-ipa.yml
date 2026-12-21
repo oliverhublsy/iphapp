@@ -187,3 +187,122 @@ jobs:
               gh release delete "$OLD_TAG" --yes --cleanup-tag || true
             fi
           done
+
+  notify:
+    needs: [build, release]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send build & release email notification
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_VERSION: ${{ needs.build.outputs.build_version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import smtplib
+          import ssl
+          from email.header import Header
+          from email.mime.text import MIMEText
+          from email.utils import formataddr
+
+          smtp_host = (os.environ.get("SMTP_HOST") or "").strip() or "smtp.qq.com"
+          smtp_port_raw = (os.environ.get("SMTP_PORT") or "").strip() or "465"
+          smtp_port = int(smtp_port_raw)
+          smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+          smtp_pass = (os.environ.get("SMTP_PASS") or "").strip()
+          notify_to = (os.environ.get("NOTIFY_TO") or "").strip() or smtp_user
+
+          build_result = (os.environ.get("BUILD_RESULT") or "unknown").strip().lower()
+          release_result = (os.environ.get("RELEASE_RESULT") or "unknown").strip().lower()
+          version = (os.environ.get("VERSION") or "").strip()
+          build_version = (os.environ.get("BUILD_VERSION") or "").strip()
+          tag = (os.environ.get("TAG") or f"build-{os.environ.get('RUN_NUMBER', '')}").strip()
+          repo = (os.environ.get("REPO") or "").strip()
+          ref_name = (os.environ.get("REF_NAME") or "").strip()
+          commit_sha = (os.environ.get("COMMIT_SHA") or "")[:7]
+          commit_msg = (os.environ.get("COMMIT_MSG") or "").strip().splitlines()
+          commit_title = commit_msg[0] if commit_msg else "(无提交信息)"
+          run_number = (os.environ.get("RUN_NUMBER") or "").strip()
+          run_url = (os.environ.get("RUN_URL") or "").strip()
+
+          if not smtp_user or not smtp_pass:
+              print("SMTP_USER or SMTP_PASS secret is not configured; skipping custom email notification.")
+              print("Configure Repository Secrets: SMTP_USER, SMTP_PASS, and optional NOTIFY_TO / SMTP_HOST / SMTP_PORT.")
+              raise SystemExit(0)
+
+          if build_result == "success" and release_result == "success":
+              ver_label = f"v{version}" if version else tag
+              subject = f"[XiaoO 打包发布成功] {ver_label} ({tag}) 可在 SideStore 更新"
+              summary = "编译与 Release 发布均已成功，SideStore 源 apps.json 已自动更新。"
+          elif build_result == "failure":
+              subject = f"[XiaoO 编译失败] build-{run_number} (exit error)"
+              summary = "iOS Xcode 编译阶段失败（请查看 Actions 日志定位具体编译报错）。"
+          elif build_result == "cancelled":
+              subject = f"[XiaoO 编译超时或已取消] build-{run_number}"
+              summary = "iOS 编译任务可能超过 45 分钟超时被系统终止，或被手动取消。"
+          elif build_result == "success" and release_result == "failure":
+              subject = f"[XiaoO 发布失败] build-{run_number} 编译成功但 Release/SideStore 更新失败"
+              summary = "IPA 已成功编译，但发布 Release 或更新 source 分支时出错。"
+          elif build_result == "success" and release_result == "cancelled":
+              subject = f"[XiaoO 发布超时或已取消] build-{run_number}"
+              summary = "IPA 编译成功，但后续 Release 发布阶段超时或被取消。"
+          else:
+              subject = f"[XiaoO 构建状态通知] build={build_result} release={release_result}"
+              summary = f"工作流已结束：build={build_result}，release={release_result}。"
+
+          release_url = f"https://github.com/{repo}/releases/tag/{tag}" if repo and tag else ""
+
+          lines = [
+              f"仓库：{repo}",
+              f"分支：{ref_name}",
+              f"构建编号：#{run_number}",
+              f"版本 / 标签：{version or '-'} ({tag})",
+              f"提交：{commit_sha} - {commit_title}",
+              "",
+              f"编译结果 (build)：{build_result}",
+              f"发布结果 (release)：{release_result}",
+              "",
+              f"说明：{summary}",
+              "",
+              f"Actions 详情：{run_url}",
+          ]
+          if build_result == "success" and release_result == "success" and release_url:
+              lines.append(f"Release 页面：{release_url}")
+              lines.append("更新提示：打开 iPhone 上的 SideStore → My Apps → XiaoO 下拉刷新并点击 UPDATE。")
+
+          body = "\n".join(lines) + "\n"
+          msg = MIMEText(body, "plain", "utf-8")
+          msg["Subject"] = Header(subject, "utf-8")
+          msg["From"] = formataddr((str(Header("GitHub Actions · XiaoO", "utf-8")), smtp_user))
+          msg["To"] = notify_to
+
+          try:
+              if smtp_port == 465:
+                  context = ssl.create_default_context()
+                  with smtplib.SMTP_SSL(smtp_host, smtp_port, context=context, timeout=20) as server:
+                      server.login(smtp_user, smtp_pass)
+                      server.sendmail(smtp_user, [addr.strip() for addr in notify_to.split(",") if addr.strip()], msg.as_string())
+              else:
+                  with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+                      server.starttls(context=ssl.create_default_context())
+                      server.login(smtp_user, smtp_pass)
+                      server.sendmail(smtp_user, [addr.strip() for addr in notify_to.split(",") if addr.strip()], msg.as_string())
+              print(f"Email notification sent to {notify_to}: {subject}")
+          except Exception as exc:
+              print(f"::warning::Failed to send email notification: {exc}")
+          PY

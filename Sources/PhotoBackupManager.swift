@@ -452,7 +452,7 @@ final class PhotoBackupManager: ObservableObject {
             var liveVideoName: String?
             var liveVideoSHA: String?
             if !item.isVideo && item.isLivePhoto,
-               let paired = try? await Self.exportPairedLiveVideoToTemp(asset: item.asset, preferFullSize: preferFull) {
+               let paired = try? await Self.exportPairedLiveVideoToTemp(asset: item.asset, preferFullSize: preferFullSize) {
                 liveVideoURL = paired.url
                 liveVideoName = paired.origName
                 liveVideoSHA = try? Self.streamingSHA256(fileURL: paired.url)
