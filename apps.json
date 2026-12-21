@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.39",
+          "buildVersion": "39",
+          "date": "2026-12-21T07:06:30Z",
+          "localizedDescription": "相册 NAS 支持单选/多选自选照片与视频上传",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-39/HelloiPhone.ipa",
+          "size": 2217093,
+          "sha256": "612025ea43076541c66d8e0fdc344fb9381ca2929f8d4711278ab84669c06887",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.38",
           "buildVersion": "38",
           "date": "2026-12-21T03:28:58Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-30/HelloiPhone.ipa",
           "size": 1170168,
           "sha256": "c35e17c30b6aba7a9341c5575375eea2958142e277713b72f107f12703c71bbf",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.29",
-          "buildVersion": "29",
-          "date": "2026-12-16T07:06:42Z",
-          "localizedDescription": "Use GPS coordinates with AMap reverse geocoding to fetch local district AMap weather every hour",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-29/HelloiPhone.ipa",
-          "size": 915133,
-          "sha256": "011d4340b5b5ec8c86e92773b2602549ecacf3f53741188d6728145add53011f",
           "minOSVersion": "17.0"
         }
       ],
