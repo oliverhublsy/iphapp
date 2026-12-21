@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.41",
+          "buildVersion": "41",
+          "date": "2026-12-21T07:41:07Z",
+          "localizedDescription": "修复实况图上传编译报错(preferFullSize)并新增构建/发布结果邮件通知",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-41/HelloiPhone.ipa",
+          "size": 2250652,
+          "sha256": "66322e4ef00de9b4e11440ce21d1aa79f46d0dfcd35aa50722b15d5b1256c6b6",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.39",
           "buildVersion": "39",
           "date": "2026-12-21T07:06:30Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-31/HelloiPhone.ipa",
           "size": 1592912,
           "sha256": "768519ca16386a6ecff46435b1a672d71f221b6e6f8b7b46a4b3c9bee9744858",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.30",
-          "buildVersion": "30",
-          "date": "2026-12-17T08:21:10Z",
-          "localizedDescription": "Add #2 motion/haptics pasture, #5 BLE CRC & protocol decoder, #7 weather behaviors & ambient audio, #11 Windows-iPhone LAN bridge",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-30/HelloiPhone.ipa",
-          "size": 1170168,
-          "sha256": "c35e17c30b6aba7a9341c5575375eea2958142e277713b72f107f12703c71bbf",
           "minOSVersion": "17.0"
         }
       ],
