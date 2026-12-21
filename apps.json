@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.45",
+          "buildVersion": "45",
+          "date": "2026-12-21T12:51:04Z",
+          "localizedDescription": "重新触发构建与发布：新增「远程」Tab 控制公司电脑",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-45/HelloiPhone.ipa",
+          "size": 2473866,
+          "sha256": "87310356e43be0439be0e7841946eee719d81e16d9ebd508144d0fa432f793f6",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.44",
           "buildVersion": "44",
           "date": "2026-12-21T09:35:05Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-34/HelloiPhone.ipa",
           "size": 1755375,
           "sha256": "5e054b9c6354ff57053e76a4c5e2b85cd1f0c05f714d6a12eeda8214810f8a73",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.32",
-          "buildVersion": "32",
-          "date": "2026-12-18T16:26:04Z",
-          "localizedDescription": "支持后台与锁屏持续记录轨迹，新增锁屏实时活动及暂停/继续/停止控制",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-32/HelloiPhone.ipa",
-          "size": 1733309,
-          "sha256": "2fc962b2e547c4637003e495b6ae1d503845f8e13a6ab730d35a01b64f627593",
           "minOSVersion": "17.0"
         }
       ],
