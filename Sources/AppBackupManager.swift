@@ -55,7 +55,7 @@ enum AppBackupManager {
             scheduledLoopEnabled: bluetooth.scheduledLoopEnabled,
             decodeRules: bluetooth.decodeRules,
             trackSessions: track.sessions,
-            heatmapThemeRaw: track.themeRawValue,
+            heatmapThemeRaw: track.theme.rawValue,
             mapBackdropStyleRaw: track.mapStyleRawValue,
             sevenDayOriginTimestamp: origin,
             pasture: PastureStorage.load()
@@ -115,7 +115,7 @@ enum AppBackupManager {
         // 2. 恢复足迹轨迹与地图风格
         track.applyBackup(
             sessions: payload.trackSessions,
-            theme: HeatmapTheme(rawValue: payload.heatmapThemeRaw),
+            theme: HeatmapTheme.fromStoredValue(payload.heatmapThemeRaw),
             mapStyle: MapBackdropStyle(rawValue: payload.mapBackdropStyleRaw),
             merge: merge
         )

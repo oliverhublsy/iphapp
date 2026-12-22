@@ -32,21 +32,30 @@ enum MapBackdropStyle: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// 直接参考 erik/hotpot (src/raster.rs) 的 4 套暗黑热力图配色方案
+/// 暗色地图的轨迹配色，声明顺序即工具栏的切换顺序。
 enum HeatmapTheme: String, CaseIterable, Identifiable, Codable {
     case orange
     case ember
-    case glacier
-    case blueRed
+    case jade
+    case moonlight
 
     var id: String { rawValue }
+
+    /// 兼容旧版本的本机偏好和全量备份，保留原来的配色位置。
+    static func fromStoredValue(_ value: String) -> HeatmapTheme? {
+        switch value {
+        case "glacier": return .jade
+        case "blueRed": return .moonlight
+        default: return HeatmapTheme(rawValue: value)
+        }
+    }
 
     var displayName: String {
         switch self {
         case .orange: return "熔岩橙"
         case .ember: return "烈焰紫"
-        case .glacier: return "冰川蓝"
-        case .blueRed: return "霓虹红"
+        case .jade: return "翡翠绿"
+        case .moonlight: return "月光白"
         }
     }
 
@@ -54,12 +63,12 @@ enum HeatmapTheme: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .orange: return Color(red: 0.99, green: 0.48, blue: 0.16)
         case .ember: return Color(red: 0.86, green: 0.15, blue: 0.47)
-        case .glacier: return Color(red: 0.22, green: 0.74, blue: 0.97)
-        case .blueRed: return Color(red: 0.99, green: 0.27, blue: 0.42)
+        case .jade: return Color(red: 0.18, green: 0.90, blue: 0.46)
+        case .moonlight: return .white
         }
     }
 
-    /// 根据同一段路走过的次数（heatCount），按 erik/hotpot 色带插值输出高饱和发光颜色
+    /// 根据同一段路走过的次数计算轨迹核心和外晕的颜色。
     func uiColor(forHeat count: Int) -> UIColor {
         // 使用对数压缩，让 1 次、3 次、10 次、30+ 次都有明显视觉阶梯
         let t = min(1.0, max(0.0, log(Double(max(1, count))) / log(25.0)))
@@ -86,27 +95,19 @@ enum HeatmapTheme: String, CaseIterable, Identifiable, Codable {
                     (1.0, (1.00, 0.94, 0.54))
                 ]
             )
-        case .glacier:
-            // hotpot GLACIER: #1E40AF -> #38BDF8 -> #A5F3FC -> #F0FDFF
+        case .jade:
             return interpolate(
                 t: t,
                 stops: [
-                    (0.0, (0.12, 0.28, 0.72)),
-                    (0.42, (0.22, 0.74, 0.97)),
-                    (0.78, (0.65, 0.95, 0.99)),
-                    (1.0, (0.94, 0.99, 1.00))
+                    (0.0, (0.06, 0.71, 0.32)),
+                    (0.42, (0.18, 0.90, 0.46)),
+                    (0.78, (0.42, 1.00, 0.62)),
+                    (1.0, (0.74, 1.00, 0.82))
                 ]
             )
-        case .blueRed:
-            // hotpot BLUE_RED: #3F5EFB -> #FC466B -> #FFFFFF
-            return interpolate(
-                t: t,
-                stops: [
-                    (0.0, (0.25, 0.37, 0.98)),
-                    (0.55, (0.99, 0.27, 0.42)),
-                    (1.0, (1.00, 0.92, 0.95))
-                ]
-            )
+        case .moonlight:
+            // 保持纯白，热度由渲染器的线宽、透明度和光晕表现。
+            return .white
         }
     }
 
@@ -179,11 +180,11 @@ final class TrackManager: NSObject, ObservableObject {
         recordingState == .stopped
     }
 
-    @AppStorage("heatmap_theme_v1") var themeRawValue: String = HeatmapTheme.orange.rawValue
+    @AppStorage("heatmap_theme_v1") private var themeRawValue: String = HeatmapTheme.orange.rawValue
     @AppStorage("map_backdrop_style_v1") var mapStyleRawValue: String = MapBackdropStyle.detailedMap.rawValue
 
     var theme: HeatmapTheme {
-        get { HeatmapTheme(rawValue: themeRawValue) ?? .orange }
+        get { HeatmapTheme.fromStoredValue(themeRawValue) ?? .orange }
         set {
             themeRawValue = newValue.rawValue
             renderVersion += 1
