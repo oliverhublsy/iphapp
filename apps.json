@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.47",
+          "buildVersion": "47",
+          "date": "2026-12-22T09:18:57Z",
+          "localizedDescription": "轨迹配色更新为翡翠绿和月光白，兼容旧设置及备份",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-47/HelloiPhone.ipa",
+          "size": 2298006,
+          "sha256": "65796bb48c42ed8348f61d3ed011b604bddc021ea257f59464534dce6c390ba4",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.46",
           "buildVersion": "46",
           "date": "2026-12-22T08:51:44Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-36/HelloiPhone.ipa",
           "size": 1759400,
           "sha256": "70271ed24c5862cc89e1a4b03c1406de7d79bd60130874c5f98fa78f3e206368",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.35",
-          "buildVersion": "35",
-          "date": "2026-12-19T14:16:54Z",
-          "localizedDescription": "新增下雪天草场积雪、摇晃抖落树冠积雪滞留融化及长时积雪堆雪人效果",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-35/HelloiPhone.ipa",
-          "size": 1769385,
-          "sha256": "70a9220d43b755dc0f8ec2e5765ed1f7ae5f8eace6706f4e6612c3eef549a164",
           "minOSVersion": "17.0"
         }
       ],
