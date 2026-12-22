@@ -73,8 +73,6 @@
 		<string>orpheus</string>
 		<string>orpheuswidget</string>
 		<string>shortcuts</string>
-		<string>moonlight</string>
-		<string>uuremote</string>
 	</array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>

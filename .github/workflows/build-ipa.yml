@@ -49,6 +49,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Test track backups
+        run: |
+          swiftc -swift-version 5 Sources/TrackBackup.swift Tests/TrackBackupTests.swift -o "$RUNNER_TEMP/TrackBackupTests"
+          "$RUNNER_TEMP/TrackBackupTests"
+
       - name: Install XcodeGen
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"

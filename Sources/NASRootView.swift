@@ -38,10 +38,8 @@ struct NASRootView: View {
                         case .overview:
                             NASOverviewPanel(
                                 nasClient: nasClient,
-                                photoBackup: photoBackup,
                                 bluetoothManager: bluetoothManager,
-                                trackManager: trackManager,
-                                switchTab: { subTab = $0 }
+                                trackManager: trackManager
                             )
                         case .photos:
                             NASPhotosPanel(
@@ -57,17 +55,6 @@ struct NASRootView: View {
             .navigationTitle("个人云 NAS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(nasClient.isOnline ? Color.green : (nasClient.isAuthenticated ? Color.orange : Color.gray))
-                            .frame(width: 8, height: 8)
-                        Text(nasClient.isOnline ? (nasClient.status?.storage_backend ?? "在线") : "未连接")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(BLEPalette.labelGray)
-                    }
-                }
-
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if nasClient.isAuthenticated {
                         Button {
@@ -208,13 +195,13 @@ struct NASRootView: View {
 // MARK: - 1. 总览面板
 private struct NASOverviewPanel: View {
     @ObservedObject var nasClient: NASClient
-    @ObservedObject var photoBackup: PhotoBackupManager
     @ObservedObject var bluetoothManager: BluetoothManager
     @ObservedObject var trackManager: TrackManager
-    let switchTab: (NASSubTab) -> Void
 
     @State private var backups: [NASBackupItem] = []
-    @State private var backupToast: String?
+    @State private var showAllBackups = false
+    @State private var backupToast: (text: String, isError: Bool)?
+    @State private var backupListError: String?
     @State private var wolToast: String?
     @State private var wolToastIsError = false
     @State private var wakingDeviceIDs: Set<String> = []
@@ -289,25 +276,6 @@ private struct NASOverviewPanel: View {
                 // 远程一键开机 (WOL) 与 EasyTier 组网状态
                 wolPowerCard
 
-                // 快捷操作
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("常用 NAS 快捷入口")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-
-                    HStack(spacing: 10) {
-                        quickButton(icon: "photo.on.rectangle.angled", title: "相册备份", color: BLEPalette.accentBlue) {
-                            switchTab(.photos)
-                        }
-                        quickButton(icon: "doc.richtext", title: "文档同步", color: Color.green) {
-                            switchTab(.docs)
-                        }
-                    }
-                }
-                .padding(14)
-                .background(BLEPalette.sectionCard)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
                 // XiaoO App 配置云端备份
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -316,7 +284,10 @@ private struct NASOverviewPanel: View {
                             .foregroundStyle(.white)
                         Spacer()
                         Button("刷新") {
-                            Task { await loadBackups() }
+                            Task {
+                                await nasClient.syncTrackBackups()
+                                await loadBackups()
+                            }
                         }
                         .font(.caption)
                         .foregroundStyle(BLEPalette.accentBlue)
@@ -336,43 +307,17 @@ private struct NASOverviewPanel: View {
                     .buttonStyle(.plain)
 
                     if let backupToast {
-                        Text(backupToast)
+                        Text(backupToast.text)
                             .font(.caption2)
-                            .foregroundStyle(Color.green)
+                            .foregroundStyle(backupToast.isError ? Color.orange : Color.green)
                     }
 
-                    if backups.isEmpty {
-                        Text("暂无云端备份记录")
-                            .font(.caption)
-                            .foregroundStyle(BLEPalette.labelGray)
-                    } else {
-                        ForEach(backups.prefix(5)) { b in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(b.name)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Text(nasFormatBytes(b.size))
-                                        .font(.caption2)
-                                        .foregroundStyle(BLEPalette.labelGray)
-                                }
-                                Spacer()
-                                Button("恢复") {
-                                    Task { await restoreBackup(b) }
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.green)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.green.opacity(0.16))
-                                .clipShape(Capsule())
-                            }
-                            .padding(8)
-                            .background(BLEPalette.innerCard)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
+                    if let issue = nasClient.trackBackupIssue {
+                        Text(issue)
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
                     }
+                    backupHistory
                 }
                 .padding(14)
                 .background(BLEPalette.sectionCard)
@@ -380,8 +325,10 @@ private struct NASOverviewPanel: View {
             }
             .padding(14)
         }
-        .task {
+        .task(id: nasClient.lastUploadedBackup) {
             await loadBackups()
+        }
+        .task {
             await nasClient.refreshWOLDevices()
         }
         .sheet(isPresented: $showWOLDeviceSheet) {
@@ -606,38 +553,88 @@ private struct NASOverviewPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private func quickButton(icon: String, title: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .foregroundStyle(color)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(BLEPalette.innerCard)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    @ViewBuilder
+    private var backupHistory: some View {
+        if let backupListError {
+            Text(backupListError)
+                .font(.caption)
+                .foregroundStyle(Color.orange)
+        } else if backups.isEmpty {
+            Text("暂无云端备份记录")
+                .font(.caption)
+                .foregroundStyle(BLEPalette.labelGray)
         }
-        .buttonStyle(.plain)
+
+        if backups.count > 1 {
+            Button {
+                showAllBackups.toggle()
+            } label: {
+                HStack {
+                    Text("共 \(backups.count) 条备份")
+                        .foregroundStyle(BLEPalette.labelGray)
+                    Spacer()
+                    Text(showAllBackups ? "只显示最新一条" : "展开全部")
+                    Image(systemName: showAllBackups ? "chevron.up" : "chevron.down")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(BLEPalette.accentBlue)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+
+        LazyVStack(spacing: 8) {
+            ForEach(backups.prefix(showAllBackups ? backups.count : 1)) { item in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(item.name.hasPrefix(TrackBackup.filePrefix) ? "轨迹自动备份" : "手动备份") · \(nasFormatBytes(item.size))")
+                            .font(.caption2)
+                            .foregroundStyle(BLEPalette.labelGray)
+                    }
+                    Spacer()
+                    Button("恢复") {
+                        Task { await restoreBackup(item) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.green)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.16))
+                    .clipShape(Capsule())
+                }
+                .padding(8)
+                .background(BLEPalette.innerCard)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
     }
 
     private func loadBackups() async {
         do {
-            backups = try await nasClient.listAppBackups()
-        } catch {}
+            let items = try await nasClient.listAppBackups()
+            guard !Task.isCancelled else { return }
+            backups = items.sorted { $0.mtime > $1.mtime }
+            backupListError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            backupListError = "读取备份失败：\(error.localizedDescription)"
+        }
     }
 
     private func uploadCurrentAppBackup() async {
         do {
             let fileURL = try AppBackupManager.createBackupFileURL(bluetooth: bluetoothManager, track: trackManager)
             let saved = try await nasClient.uploadAppBackup(from: fileURL)
-            backupToast = "已备份至香橙派：\(saved.name)"
-            await loadBackups()
+            backupToast = ("已备份至香橙派：\(saved.name)", false)
             await nasClient.refreshStatus()
         } catch {
-            backupToast = "备份失败：\(error.localizedDescription)"
+            backupToast = ("备份失败：\(error.localizedDescription)", true)
         }
     }
 
@@ -650,9 +647,9 @@ private struct NASOverviewPanel: View {
                 track: trackManager,
                 merge: true
             )
-            backupToast = summary
+            backupToast = (summary, false)
         } catch {
-            backupToast = "恢复失败：\(error.localizedDescription)"
+            backupToast = ("恢复失败：\(error.localizedDescription)", true)
         }
     }
 }
@@ -747,6 +744,37 @@ private struct NASPhotosPanel: View {
                         .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
 
                         Button {
+                            showSelectUploadSheet = true
+                        } label: {
+                            Label("勾选待备份", systemImage: "checkmark.square.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BLEPalette.accentBlue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(BLEPalette.accentBlue.opacity(0.16))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
+                    }
+
+                    HStack(spacing: 8) {
+                        PhotosPicker(
+                            selection: $pickedUploadItems,
+                            maxSelectionCount: nil,
+                            matching: photoBackup.includeVideos ? .any(of: [.images, .videos]) : .images,
+                            photoLibrary: .shared()
+                        ) {
+                            Label("系统相册挑图", systemImage: "photo.on.rectangle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.10))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
+
+                        Button {
                             if photoBackup.isBackingUp {
                                 photoBackup.cancelBackup()
                             } else {
@@ -769,38 +797,6 @@ private struct NASPhotosPanel: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .disabled(photoBackup.isScanning)
-                    }
-
-                    // 单选 / 多选自选上传入口
-                    HStack(spacing: 8) {
-                        PhotosPicker(
-                            selection: $pickedUploadItems,
-                            maxSelectionCount: nil,
-                            matching: photoBackup.includeVideos ? .any(of: [.images, .videos]) : .images,
-                            photoLibrary: .shared()
-                        ) {
-                            Label("系统相册挑图", systemImage: "photo.on.rectangle")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(Color.white.opacity(0.10))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
-
-                        Button {
-                            showSelectUploadSheet = true
-                        } label: {
-                            Label("勾选待备份", systemImage: "checkmark.square.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BLEPalette.accentBlue)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(BLEPalette.accentBlue.opacity(0.16))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .disabled(photoBackup.isScanning || photoBackup.isBackingUp)
                     }
 
                     if !photoBackup.backedUpItems.isEmpty {

@@ -24,6 +24,9 @@ enum NASClientError: LocalizedError {
 
 @MainActor
 final class NASClient: ObservableObject {
+    // 锁屏停止可能先于个人云页面创建，始终使用同一份登录状态。
+    static let shared = NASClient()
+
     @Published var serverURL: String {
         didSet {
             UserDefaults.standard.set(serverURL, forKey: Self.urlKey)
@@ -45,6 +48,9 @@ final class NASClient: ObservableObject {
     @Published var easyTierStatus: NASEasyTierSummary?
     @Published var wolError: String?
     @Published var activeTransferRoute: String = ""
+    @Published private(set) var lastUploadedBackup: NASBackupItem?
+    @Published private(set) var trackBackupIssue: String?
+    private var trackUploadTask: Task<Void, Error>?
 
     static let publicDomainURL = "https://nas.op0527.asia"
     static let lanDefaultURL = "http://192.168.0.2:8090"
@@ -265,6 +271,7 @@ final class NASClient: ObservableObject {
         }
         token = tok
         lastError = nil
+        Task { await syncTrackBackups() }
         await refreshStatus()
     }
 
@@ -746,6 +753,52 @@ final class NASClient: ObservableObject {
     }
 
     // MARK: - XiaoO App Backups on NAS
+    func syncTrackBackups(adding backup: TrackBackup? = nil) async {
+        guard backup != nil || isAuthenticated else { return }
+        let server = normalizedBaseURL
+        guard !server.isEmpty else {
+            trackBackupIssue = "轨迹已存本机，请先设置 NAS 地址"
+            return
+        }
+        let store = PendingTrackBackups(server: server, root: .applicationSupportDirectory)
+
+        // 锁屏停止会同时结束后台定位。给落盘和上传申请后台时间，超时仍保留待传文件。
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        let finish = {
+            guard taskID != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(taskID)
+            taskID = .invalid
+        }
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "XiaoOTrackBackup") { finish() }
+        defer { finish() }
+
+        do {
+            if let backup {
+                try await Task.detached(priority: .utility) { try store.save(backup) }.value
+            }
+            // 同时收到回前台、登录或连续停止事件时，按停止顺序上传，避免重复发送。
+            while let current = trackUploadTask {
+                try await current.value
+            }
+            let upload = Task {
+                defer { self.trackUploadTask = nil }
+                try await store.uploadPending { file in
+                    guard self.isAuthenticated, self.normalizedBaseURL == server else {
+                        throw NASClientError.unauthorized
+                    }
+                    _ = try await self.uploadAppBackup(from: file)
+                }
+            }
+            trackUploadTask = upload
+            try await upload.value
+            trackBackupIssue = nil
+        } catch {
+            trackBackupIssue = isAuthenticated
+                ? "轨迹已存本机，NAS 备份失败：\(error.localizedDescription)"
+                : "轨迹已存本机，登录个人云后自动备份"
+        }
+    }
+
     func listAppBackups() async throws -> [NASBackupItem] {
         let data = try await send(method: "GET", path: "/api/v1/backups/xiaoo")
         return try JSONDecoder().decode(NASBackupListResponse.self, from: data).items
@@ -761,7 +814,13 @@ final class NASClient: ObservableObject {
             contentType: "application/json"
         )
         struct Resp: Codable { let ok: Bool; let backup: NASBackupItem }
-        return try JSONDecoder().decode(Resp.self, from: resData).backup
+        let response = try JSONDecoder().decode(Resp.self, from: resData)
+        guard response.ok, response.backup.name == fileURL.lastPathComponent,
+              response.backup.size == Int64(dataBody.count) else {
+            throw NASClientError.invalidResponse
+        }
+        lastUploadedBackup = response.backup
+        return response.backup
     }
 
     func downloadAppBackupToTemp(name: String) async throws -> URL {
@@ -770,71 +829,5 @@ final class NASClient: ObservableObject {
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try data.write(to: dest, options: .atomic)
         return dest
-    }
-
-    // MARK: - Office PC Remote Control Proxy API
-    func resolveBestBaseURL(forceRefresh: Bool = false) async -> String {
-        await resolveFastTransferBaseURL(forceRefresh: forceRefresh)
-    }
-
-    func fetchRemotePCStatus() async throws -> RemotePCStatusResponse {
-        let data = try await send(method: "GET", path: "/api/v1/remote/status")
-        return try JSONDecoder().decode(RemotePCStatusResponse.self, from: data)
-    }
-
-    func fetchRemoteSnapshot(monitor: Int = 0, maxW: Int = 960, quality: Int = 55) async throws -> Data {
-        try await send(
-            method: "GET",
-            path: "/api/v1/remote/snapshot?monitor=\(monitor)&max_w=\(maxW)&quality=\(quality)"
-        )
-    }
-
-    func sendRemotePower(action: String) async throws -> RemotePowerResponse {
-        let body = try JSONSerialization.data(withJSONObject: ["action": action])
-        let data = try await send(
-            method: "POST",
-            path: "/api/v1/remote/power",
-            body: body,
-            contentType: "application/json"
-        )
-        return try JSONDecoder().decode(RemotePowerResponse.self, from: data)
-    }
-
-    func fetchRemoteClipboard() async throws -> String {
-        let data = try await send(method: "GET", path: "/api/v1/remote/clipboard")
-        let decoded = try JSONDecoder().decode(RemoteClipboardResponse.self, from: data)
-        return decoded.text ?? ""
-    }
-
-    func pushRemoteClipboard(text: String, paste: Bool = false) async throws -> Bool {
-        let body = try JSONSerialization.data(withJSONObject: ["text": text, "paste": paste])
-        let data = try await send(
-            method: "POST",
-            path: "/api/v1/remote/clipboard",
-            body: body,
-            contentType: "application/json"
-        )
-        let decoded = try JSONDecoder().decode(RemoteClipboardResponse.self, from: data)
-        return decoded.ok
-    }
-
-    func makeRemoteWebSocketURL(
-        baseURL: String,
-        monitor: Int,
-        maxW: Int,
-        quality: Int,
-        fps: Int
-    ) -> URL? {
-        guard !token.isEmpty else { return nil }
-        var wsBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if wsBase.lowercased().hasPrefix("https://") {
-            wsBase = "wss://" + wsBase.dropFirst(8)
-        } else if wsBase.lowercased().hasPrefix("http://") {
-            wsBase = "ws://" + wsBase.dropFirst(7)
-        } else {
-            return nil
-        }
-        let encodedTok = encodeQueryValue(token)
-        return URL(string: "\(wsBase)/api/v1/remote/ws?token=\(encodedTok)&monitor=\(monitor)&max_w=\(maxW)&quality=\(quality)&fps=\(fps)")
     }
 }

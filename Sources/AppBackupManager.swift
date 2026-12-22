@@ -74,7 +74,7 @@ enum AppBackupManager {
         return url
     }
 
-    /// 从 JSON 备份文件恢复全部配置与数据（支持合并或覆盖）
+    /// 从 JSON 文件恢复轨迹或全部配置与数据（支持合并或覆盖）
     @MainActor
     static func importBackup(
         from url: URL,
@@ -92,6 +92,12 @@ enum AppBackupManager {
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        if let backup = try? decoder.decode(TrackBackup.self, from: data) {
+            track.applyBackup(sessions: backup.trackSessions, theme: nil, mapStyle: nil, merge: merge)
+            let points = backup.trackSessions.reduce(0) { $0 + $1.points.count }
+            return "已恢复 \(backup.trackSessions.count) 段轨迹（\(points) 点）"
+        }
+
         guard let payload = try? decoder.decode(XiaoOBackupPayload.self, from: data) else {
             throw AppBackupError.invalidFormat
         }

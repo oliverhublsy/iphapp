@@ -5,7 +5,6 @@ enum AppTab: Hashable {
     case bluetooth
     case track
     case nas
-    case remote
 }
 
 struct ContentView: View {
@@ -15,12 +14,12 @@ struct ContentView: View {
     @StateObject private var roadManager = MinimalRoadNetworkManager()
     @StateObject private var ambientAudio = PastureAmbientAudioEngine()
     @StateObject private var lanBridge = LANBridgeServer()
-    @StateObject private var nasClient = NASClient()
+    @ObservedObject private var nasClient = NASClient.shared
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var photoBackup = PhotoBackupManager()
 
     @State private var selectedTab: AppTab = .home
     @State private var isTrackFullscreen = false
-    @State private var isRemoteFullscreen = false
 
     var body: some View {
         // 使用系统原生 TabView，配合 Xcode 26 / iOS 26 SDK 编译后，
@@ -65,16 +64,6 @@ struct ContentView: View {
                 Label("个人云", systemImage: "server.rack")
             }
             .tag(AppTab.nas)
-
-            RemotePCView(
-                nasClient: nasClient,
-                isFullscreen: $isRemoteFullscreen
-            )
-            .toolbar(isRemoteFullscreen ? .hidden : .visible, for: .tabBar)
-            .tabItem {
-                Label("远程", systemImage: "desktopcomputer")
-            }
-            .tag(AppTab.remote)
         }
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
@@ -87,6 +76,11 @@ struct ContentView: View {
         .onChange(of: weatherManager.snapshot?.kind) { _, newKind in
             ambientAudio.updateWeather(newKind ?? .clearDay)
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                Task { await nasClient.syncTrackBackups() }
+            }
+        }
         .onChange(of: trackManager.currentLocation) { _, loc in
             if let loc {
                 weatherManager.fetchWeatherOnceIfNeeded(using: loc)
@@ -95,9 +89,6 @@ struct ContentView: View {
         .onChange(of: selectedTab) { _, newTab in
             if newTab != .track && isTrackFullscreen {
                 isTrackFullscreen = false
-            }
-            if newTab != .remote && isRemoteFullscreen {
-                isRemoteFullscreen = false
             }
         }
         .onOpenURL { url in

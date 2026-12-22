@@ -3,26 +3,6 @@ import CoreLocation
 import SwiftUI
 import UIKit
 
-/// 单个轨迹点（标准 WGS-84 坐标）
-struct TrackPoint: Codable, Equatable {
-    let lat: Double
-    let lon: Double
-    let timestamp: TimeInterval
-}
-
-/// 单条轨迹段（例如一次通勤/步行，或导入的一段 GPX）
-struct TrackSession: Identifiable, Codable, Equatable {
-    let id: UUID
-    var startedAt: Date
-    var points: [TrackPoint]
-
-    init(id: UUID = UUID(), startedAt: Date = Date(), points: [TrackPoint] = []) {
-        self.id = id
-        self.startedAt = startedAt
-        self.points = points
-    }
-}
-
 /// 渲染用的热度线段（记录同一段路被走过的叠加次数）
 struct HeatSegment {
     let start: CLLocationCoordinate2D
@@ -520,8 +500,12 @@ final class TrackManager: NSObject, ObservableObject {
     }
 
     /// 停止并结束本次轨迹记录（关闭后台定位与锁屏实时卡片，并持久化停止状态）
-    func stopRecording(fromLockScreen: Bool = false) {
+    func stopRecording(fromLockScreen: Bool = false, backUpToNAS: Bool = true) {
         guard recordingState != .stopped else { return }
+
+        // 在清零本次统计之前取快照，包含暂停、继续或长距离跳点切出的所有轨迹段。
+        let backup = backUpToNAS && activeSessionPointCount > 0 && !sessions.isEmpty
+            ? TrackBackup(sessions: sessions) : nil
 
         if let resumeDate = currentRunResumeDate {
             currentRunAccumulatedSeconds += max(0, Date().timeIntervalSince(resumeDate))
@@ -543,8 +527,14 @@ final class TrackManager: NSObject, ObservableObject {
         saveTracks(force: true)
         lockScreenBridge.endAll(finalState: finalState)
 
-        if !fromLockScreen {
-            showToast("已停止并保存本次轨迹")
+        if !fromLockScreen { showToast("已停止并保存本次轨迹") }
+        guard let backup else { return }
+        Task { @MainActor [weak self] in
+            let client = NASClient.shared
+            await client.syncTrackBackups(adding: backup)
+            if !fromLockScreen, let self, self.isStopped {
+                self.showToast(client.trackBackupIssue ?? "轨迹已自动备份至 NAS")
+            }
         }
     }
 
@@ -590,9 +580,7 @@ final class TrackManager: NSObject, ObservableObject {
         merge: Bool
     ) {
         if merge {
-            let existingIDs = Set(sessions.map(\.id))
-            let newSessions = importedSessions.filter { !existingIDs.contains($0.id) }
-            sessions.append(contentsOf: newSessions)
+            sessions = TrackSession.merging(importedSessions, into: sessions)
         } else {
             sessions = importedSessions
             activeSessionID = nil
@@ -940,7 +928,7 @@ extension TrackManager: CLLocationManagerDelegate {
         case .denied, .restricted:
             configureBackgroundLocation(enabled: false)
             if recordingState != .stopped {
-                stopRecording(fromLockScreen: true)
+                stopRecording(fromLockScreen: true, backUpToNAS: false)
             }
         default:
             configureBackgroundLocation(enabled: false)
