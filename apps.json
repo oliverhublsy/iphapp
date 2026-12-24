@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.48",
+          "buildVersion": "48",
+          "date": "2026-12-24T02:09:12Z",
+          "localizedDescription": "个人云刷新和设置按钮独立高亮回弹，刷新箭头顺时针旋转一圈",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-48/HelloiPhone.ipa",
+          "size": 2309829,
+          "sha256": "1b925491f6065d278601a84451b8a0e71b665beb4570c80594e7a01a0743745e",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.47",
           "buildVersion": "47",
           "date": "2026-12-22T09:18:57Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-37/HelloiPhone.ipa",
           "size": 1764770,
           "sha256": "e1a4afe03ab1a9e8cc2ea4811eec9e5759dff8b313384ba91c99e92aa42253ba",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.36",
-          "buildVersion": "36",
-          "date": "2026-12-19T15:55:55Z",
-          "localizedDescription": "移除草场地面与滞留积雪，仅保留树冠积雪抖落落地即消散效果",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-36/HelloiPhone.ipa",
-          "size": 1759400,
-          "sha256": "70271ed24c5862cc89e1a4b03c1406de7d79bd60130874c5f98fa78f3e206368",
           "minOSVersion": "17.0"
         }
       ],
