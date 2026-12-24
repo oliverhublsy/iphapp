@@ -69,7 +69,7 @@ struct NASRootView: View {
                                     .rotationEffect(.degrees(refreshAngle))
                                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: refreshAngle)
                             }
-                            .buttonStyle(NASToolbarButtonStyle())
+                            .buttonStyle(NASRefreshButtonStyle())
                             .accessibilityLabel("刷新")
                         }
 
@@ -78,7 +78,7 @@ struct NASRootView: View {
                         } label: {
                             Image(systemName: "gearshape.fill")
                         }
-                        .buttonStyle(NASToolbarButtonStyle(pressedAngle: -22))
+                        .buttonStyle(NASSettingsButtonStyle())
                         .accessibilityLabel("设置")
                     }
                 }
@@ -204,15 +204,13 @@ struct NASRootView: View {
     }
 }
 
-private struct NASToolbarButtonStyle: ButtonStyle {
+private struct NASRefreshButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var pressedAngle: Double = 0
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         let animatePress = pressed && !reduceMotion
         return configuration.label
-            .rotationEffect(.degrees(animatePress ? pressedAngle : 0))
             .scaleEffect(animatePress ? 0.80 : 1)
             .frame(width: 44, height: 44)
             .background {
@@ -222,6 +220,19 @@ private struct NASToolbarButtonStyle: ButtonStyle {
             }
             .contentShape(Rectangle())
             .animation(pressed || reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.68), value: pressed)
+    }
+}
+
+private struct NASSettingsButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        return configuration.label
+            .scaleEffect(pressed ? 1.20 : 1)
+            .animation(pressed || reduceMotion ? nil : .easeOut(duration: 0.12), value: pressed)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
 
