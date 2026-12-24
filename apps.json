@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.50",
+          "buildVersion": "50",
+          "date": "2026-12-24T03:07:44Z",
+          "localizedDescription": "个人云设置图标按下放大、松开恢复，保留刷新按钮原有动效",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-50/HelloiPhone.ipa",
+          "size": 2310915,
+          "sha256": "351ec4046192888ba30a62f0a1076806938f16f55c586231172168913d9d6728",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.48",
           "buildVersion": "48",
           "date": "2026-12-24T02:09:12Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-38/HelloiPhone.ipa",
           "size": 2131455,
           "sha256": "8c5234039a13d14a242a372d03d06870e95a5eb0ab96177c49f35f681f0278d5",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.37",
-          "buildVersion": "37",
-          "date": "2026-12-19T16:13:00Z",
-          "localizedDescription": "持久化记忆轨迹记录/暂停/停止状态，避免重开 App 自动开始记录",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-37/HelloiPhone.ipa",
-          "size": 1764770,
-          "sha256": "e1a4afe03ab1a9e8cc2ea4811eec9e5759dff8b313384ba91c99e92aa42253ba",
           "minOSVersion": "17.0"
         }
       ],
