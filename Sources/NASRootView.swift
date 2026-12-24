@@ -10,8 +10,10 @@ struct NASRootView: View {
     @ObservedObject var photoBackup: PhotoBackupManager
     @ObservedObject var bluetoothManager: BluetoothManager
     @ObservedObject var trackManager: TrackManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var subTab: NASSubTab = .overview
+    @State private var refreshAngle = 0.0
     @State private var showSettings = false
     @State private var loginPassword = ""
     @State private var loginError: String?
@@ -55,19 +57,29 @@ struct NASRootView: View {
             .navigationTitle("个人云 NAS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if nasClient.isAuthenticated {
-                        Button {
-                            Task { await nasClient.refreshStatus() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
+                ToolbarItem(placement: .topBarTrailing) {
+                    // 保留系统共用外框，每个 Button 独立处理按压反馈。
+                    HStack(spacing: 0) {
+                        if nasClient.isAuthenticated {
+                            Button {
+                                refreshAngle += 360
+                                Task { await nasClient.refreshStatus() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .rotationEffect(.degrees(refreshAngle))
+                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: refreshAngle)
+                            }
+                            .buttonStyle(NASToolbarButtonStyle())
+                            .accessibilityLabel("刷新")
                         }
-                    }
 
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape.fill")
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape.fill")
+                        }
+                        .buttonStyle(NASToolbarButtonStyle(pressedAngle: -22))
+                        .accessibilityLabel("设置")
                     }
                 }
             }
@@ -189,6 +201,27 @@ struct NASRootView: View {
             }
             .padding(16)
         }
+    }
+}
+
+private struct NASToolbarButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var pressedAngle: Double = 0
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let animatePress = pressed && !reduceMotion
+        return configuration.label
+            .rotationEffect(.degrees(animatePress ? pressedAngle : 0))
+            .scaleEffect(animatePress ? 0.80 : 1)
+            .frame(width: 44, height: 44)
+            .background {
+                Circle()
+                    .fill(BLEPalette.accentBlue.opacity(pressed ? 0.38 : 0))
+                    .frame(width: 36, height: 36)
+            }
+            .contentShape(Rectangle())
+            .animation(pressed || reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.68), value: pressed)
     }
 }
 
