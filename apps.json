@@ -130,6 +130,37 @@
           "NSPhotoLibraryAddUsageDescription": "用于将个人 NAS 中的照片和视频下载保存回 iPhone 相册"
         }
       }
+    },
+    {
+      "name": "XiaoO 相册",
+      "bundleIdentifier": "com.example.xiaoo.photo",
+      "developerName": "oliverhublsy",
+      "subtitle": "家庭私有云液态玻璃相册（实况无损 · 多人权限 · 只读防删）",
+      "localizedDescription": "XiaoO 相册是专为家庭香橙派 NAS 打造的 iOS 液态玻璃相册，支持按相簿选择同步、保留实况/EXIF/GPS/拍摄时间无损下载、9/7/5/3 列双指缩放浏览、多成员私密隔离与超级管理员全库穿透查看，并强制只读防删改保护。",
+      "iconURL": "https://raw.githubusercontent.com/oliverhublsy/iphapp/source/PhotoAppIcon.png",
+      "tintColor": "#4D82FC",
+      "category": "photo-video",
+      "versions": [
+        {
+          "version": "1.0.4",
+          "buildVersion": "4",
+          "date": "2026-12-29T10:22:00Z",
+          "localizedDescription": "修复 SelectiveSyncManager.scanSelectedAlbums guard 分支fallthrough编译错误",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/photo-build-4/XiaoOPhoto.ipa",
+          "size": 1091780,
+          "sha256": "bc46b8c1c4866b9fa468f5bdc3496e68c5278c83528a3a49fd3cf4bc42354d9d",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryUsageDescription": "用于读取您勾选的手机相册照片与视频，原件无损同步至家庭 NAS，并保留实况、定位、拍摄时间与 EXIF 信息",
+          "NSPhotoLibraryAddUsageDescription": "用于将家庭 NAS 中的照片、实况照片和视频无损下载保存回您的 iPhone 相册",
+          "NSLocalNetworkUsageDescription": "用于在同一 Wi-Fi 局域网下高速直连家庭香橙派 NAS 进行照片备份与浏览",
+          "NSFaceIDUsageDescription": "用于保护您的个人私密相册，防止他人借用手机时误看私密照片"
+        }
+      }
     }
   ],
   "news": []
