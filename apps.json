@@ -142,6 +142,16 @@
       "category": "photo-video",
       "versions": [
         {
+          "version": "1.0.7",
+          "buildVersion": "7",
+          "date": "2026-12-29T13:22:42Z",
+          "localizedDescription": "XiaoO 相册: 公网 1MB×4 并发分片续传 + 内联缩略图 + 小图双文件流水线加速",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/photo-build-7/XiaoOPhoto.ipa",
+          "size": 1164137,
+          "sha256": "564237e749aba2cda74fe6c00e054da6e7067a2770cd8af8a637b2ee295d4525",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.6",
           "buildVersion": "6",
           "date": "2026-12-29T12:52:39Z",
