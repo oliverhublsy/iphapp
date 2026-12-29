@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.57",
+          "buildVersion": "57",
+          "date": "2026-12-29T13:22:57Z",
+          "localizedDescription": "XiaoO 相册: 公网 1MB×4 并发分片续传 + 内联缩略图 + 小图双文件流水线加速",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-57/HelloiPhone.ipa",
+          "size": 2310818,
+          "sha256": "61a78013a8c606c890ca2af898ca2516e837b351c37b0ef9a00491246cc1a011",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.56",
           "buildVersion": "56",
           "date": "2026-12-29T12:46:06Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-46/HelloiPhone.ipa",
           "size": 2297759,
           "sha256": "6da54468f6378feaceefaa11cfb35b9c234ea60dcf3db8fbe7494a9f15793ac2",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.45",
-          "buildVersion": "45",
-          "date": "2026-12-21T12:51:04Z",
-          "localizedDescription": "重新触发构建与发布：新增「远程」Tab 控制公司电脑",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-45/HelloiPhone.ipa",
-          "size": 2473866,
-          "sha256": "87310356e43be0439be0e7841946eee719d81e16d9ebd508144d0fa432f793f6",
           "minOSVersion": "17.0"
         }
       ],
