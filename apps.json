@@ -142,6 +142,16 @@
       "category": "photo-video",
       "versions": [
         {
+          "version": "1.0.6",
+          "buildVersion": "6",
+          "date": "2026-12-29T12:52:39Z",
+          "localizedDescription": "改用 PHAssetResourceManager.requestData 流式导出以支持真正的即时取消",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/photo-build-6/XiaoOPhoto.ipa",
+          "size": 1147359,
+          "sha256": "9e3981660d6ed3bcf1d10cdaf136a95bd12fbd3b11eec362603a96660be74a49",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.4",
           "buildVersion": "4",
           "date": "2026-12-29T10:22:00Z",
