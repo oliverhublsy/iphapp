@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.55",
+          "buildVersion": "55",
+          "date": "2026-12-29T12:37:26Z",
+          "localizedDescription": "修复 XiaoO 相册同步断连与暂停慢：启用分片断点续传、自动重试、实时速率与毫秒级取消",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-55/HelloiPhone.ipa",
+          "size": 2310817,
+          "sha256": "b301ad6683b3e487816b60b48a3f4cd7cd5828899bed5df5ee50fba81de2740e",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.53",
           "buildVersion": "53",
           "date": "2026-12-29T10:15:52Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-44/HelloiPhone.ipa",
           "size": 2473864,
           "sha256": "eae8ff808599bb5f4bc46d7c4878dd0dcbe509ae4ee061b83cd1903d557f18e4",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.42",
-          "buildVersion": "42",
-          "date": "2026-12-21T07:58:59Z",
-          "localizedDescription": "修复相册上传超时(FullSizeRender.heic)：局域网直连优先、180s超时与自动重试",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-42/HelloiPhone.ipa",
-          "size": 2266586,
-          "sha256": "54085a696e4d5dd4fa66d95da635d4cd2aa881dd621fcafd376154bffb263ec6",
           "minOSVersion": "17.0"
         }
       ],
