@@ -184,7 +184,7 @@ final class SelectiveSyncManager: ObservableObject {
     }
 
     func scanSelectedAlbums(client: PhotoAPIClient) async {
-        guard authStatus == .authorized || authStatus == .limited else {
+        if authStatus != .authorized && authStatus != .limited {
             await requestPermissionAndLoadAlbums()
             guard authStatus == .authorized || authStatus == .limited else { return }
         }
