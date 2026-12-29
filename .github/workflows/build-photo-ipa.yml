@@ -84,7 +84,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee build.log
+
+      - name: Upload build errors summary on failure
+        if: failure()
+        working-directory: PhotoApp
+        run: |
+          if [ -f build.log ]; then
+            echo "### Xcode Build Errors" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "error:|fatal error:" build.log | head -n 60 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "error:|fatal error:" build.log | head -n 60 || true
+          fi
 
       - name: Package IPA
         working-directory: PhotoApp
@@ -185,7 +197,13 @@ jobs:
             echo "No changes to source branch."
           else
             git commit -m "Update SideStore source for XiaoO 相册 ${VERSION} (build ${BUILD_VERSION})"
-            git push origin source
+            for i in 1 2 3; do
+              if git push origin source; then
+                break
+              fi
+              echo "Push conflict, rebasing source branch (attempt $i)..."
+              git pull --rebase origin source || exit 1
+            done
           fi
 
       - name: Prune old photo releases (keep latest 10)

@@ -544,7 +544,8 @@ final class SelectiveSyncManager: ObservableObject {
         let key = String(format: "%.2f,%.2f", location.coordinate.latitude, location.coordinate.longitude)
         if let hit = geocodeCache[key] { return hit }
         let geocoder = CLGeocoder()
-        if let pm = try? await geocoder.reverseGeocodeLocation(location).first {
+        if let placemarks = try? await geocoder.reverseGeocodeLocation(location),
+           let pm = placemarks.first {
             let parts = [pm.administrativeArea, pm.locality, pm.subLocality, pm.name]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
