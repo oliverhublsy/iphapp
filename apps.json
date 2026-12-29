@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.51",
+          "buildVersion": "51",
+          "date": "2026-12-29T09:39:20Z",
+          "localizedDescription": "新增独立液态玻璃家庭相册 App XiaoO 相册 (支持可选同步/双指缩放/多人权限/超管穿透/只读防删)",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-51/HelloiPhone.ipa",
+          "size": 2310809,
+          "sha256": "b3aacf6e42e6279cb5dd511ba24eb50a4e25dabb5f99ce3ae5220666022b3ad2",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.50",
           "buildVersion": "50",
           "date": "2026-12-24T03:07:44Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-39/HelloiPhone.ipa",
           "size": 2217093,
           "sha256": "612025ea43076541c66d8e0fdc344fb9381ca2929f8d4711278ab84669c06887",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.38",
-          "buildVersion": "38",
-          "date": "2026-12-21T03:28:58Z",
-          "localizedDescription": "新增远程一键开机(WOL)、多格式文档查看编辑、修复预览闪烁及目录返回手势",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-38/HelloiPhone.ipa",
-          "size": 2131455,
-          "sha256": "8c5234039a13d14a242a372d03d06870e95a5eb0ab96177c49f35f681f0278d5",
           "minOSVersion": "17.0"
         }
       ],
