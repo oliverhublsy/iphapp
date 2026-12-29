@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.52",
+          "buildVersion": "52",
+          "date": "2026-12-29T09:59:59Z",
+          "localizedDescription": "修复 XiaoO 相册 reverseGeocodeLocation await 语法并增强编译日志输出",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-52/HelloiPhone.ipa",
+          "size": 2310818,
+          "sha256": "bebe2b64c5f894dd5648c9c4c20c233744364f45a3281ddaaa2dfa4984f5fc61",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.51",
           "buildVersion": "51",
           "date": "2026-12-29T09:39:20Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-41/HelloiPhone.ipa",
           "size": 2250652,
           "sha256": "66322e4ef00de9b4e11440ce21d1aa79f46d0dfcd35aa50722b15d5b1256c6b6",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.39",
-          "buildVersion": "39",
-          "date": "2026-12-21T07:06:30Z",
-          "localizedDescription": "相册 NAS 支持单选/多选自选照片与视频上传",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-39/HelloiPhone.ipa",
-          "size": 2217093,
-          "sha256": "612025ea43076541c66d8e0fdc344fb9381ca2929f8d4711278ab84669c06887",
           "minOSVersion": "17.0"
         }
       ],
