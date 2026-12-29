@@ -55,17 +55,23 @@ final class SelectiveSyncManager: ObservableObject {
 
     @Published var isScanning: Bool = false
     @Published var isSyncing: Bool = false
+    @Published var isPausing: Bool = false
     @Published var isCleaning: Bool = false
 
     @Published var scannedItems: [LocalPhotoAsset] = []
     @Published var backedUpAssetIDs: Set<String> = []
     @Published var progressCurrent: Int = 0
     @Published var progressTotal: Int = 0
+    @Published var fileUploadedBytes: Int64 = 0
+    @Published var fileTotalBytes: Int64 = 0
+    @Published var transferSpeedBytesPerSec: Double = 0
     @Published var currentFileName: String = ""
     @Published var statusMessage: String = "勾选需要同步的手机相册，点击“扫描对比”即可开始"
     @Published var lastError: String?
 
     private var cancelRequested = false
+    private var activeHandle: ActiveTransferHandle?
+    private var activeSyncTask: Task<Void, Never>?
     private var geocodeCache: [String: String] = [:]
 
     init() {
@@ -293,170 +299,241 @@ final class SelectiveSyncManager: ObservableObject {
     }
 
     func cancelSync() {
+        guard isSyncing else { return }
         cancelRequested = true
+        isPausing = true
+        statusMessage = "正在立即暂停..."
+        activeHandle?.cancelAll()
+        activeSyncTask?.cancel()
+    }
+
+    private func resetFileProgress() {
+        fileUploadedBytes = 0
+        fileTotalBytes = 0
+        transferSpeedBytesPerSec = 0
     }
 
     private func runQueue(_ queue: [LocalPhotoAsset], client: PhotoAPIClient) async {
+        let handle = ActiveTransferHandle()
+        activeHandle = handle
         cancelRequested = false
         isSyncing = true
+        isPausing = false
         lastError = nil
         progressCurrent = 0
         progressTotal = queue.count
+        resetFileProgress()
         UIApplication.shared.isIdleTimerDisabled = true
-        defer {
-            isSyncing = false
-            currentFileName = ""
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
 
-        var uploaded = 0
-        var dup = 0
-        var failed = 0
-        let targetVis = defaultVisibility
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isSyncing = false
+                self.isPausing = false
+                self.currentFileName = ""
+                self.activeHandle = nil
+                self.activeSyncTask = nil
+                self.resetFileProgress()
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
 
-        for (idx, item) in queue.enumerated() {
-            if cancelRequested {
-                statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项"
-                return
+            var uploaded = 0
+            var dup = 0
+            var failed = 0
+            let targetVis = self.defaultVisibility
+
+            for (idx, item) in queue.enumerated() {
+                if self.cancelRequested || handle.isCancelled || Task.isCancelled {
+                    self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项（下次同步自动断点续传）"
+                    return
+                }
+                self.progressCurrent = idx + 1
+                self.currentFileName = item.origName
+                self.resetFileProgress()
+                self.statusMessage = "正在分片同步 (\(self.progressCurrent)/\(self.progressTotal)) · \(item.origName)"
+                let outcome = await self.uploadSingleAsset(item, visibility: targetVis, client: client, handle: handle)
+                switch outcome {
+                case .uploaded: uploaded += 1
+                case .duplicate: dup += 1
+                case .cancelled:
+                    self.lastError = nil
+                    self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项（下次同步自动断点续传）"
+                    return
+                case .failed: failed += 1
+                }
             }
-            progressCurrent = idx + 1
-            currentFileName = item.origName
-            statusMessage = "正在原件同步 (\(progressCurrent)/\(progressTotal)) · \(item.origName)"
-            let outcome = await uploadSingleAsset(item, visibility: targetVis, client: client)
-            switch outcome {
-            case .uploaded: uploaded += 1
-            case .duplicate: dup += 1
-            case .failed: failed += 1
-            }
+            self.statusMessage = "同步完成：新增 \(uploaded) · 去重 \(dup)\(failed > 0 ? " · 失败 \(failed)" : "")"
         }
-        statusMessage = "同步完成：新增 \(uploaded) · 去重 \(dup)\(failed > 0 ? " · 失败 \(failed)" : "")"
+        activeSyncTask = task
+        await task.value
     }
 
     func uploadPickedPhotos(_ pickerItems: [PhotosPickerItem], client: PhotoAPIClient) async {
         guard client.isAuthenticated, !isSyncing, !pickerItems.isEmpty else { return }
+        let handle = ActiveTransferHandle()
+        activeHandle = handle
         cancelRequested = false
         isSyncing = true
+        isPausing = false
         lastError = nil
         progressCurrent = 0
         progressTotal = pickerItems.count
+        resetFileProgress()
         UIApplication.shared.isIdleTimerDisabled = true
-        defer {
-            isSyncing = false
-            currentFileName = ""
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
 
-        var uploaded = 0
-        var dup = 0
-        var failed = 0
-        let targetVis = defaultVisibility
-
-        for (idx, pick) in pickerItems.enumerated() {
-            if cancelRequested {
-                statusMessage = "已暂停挑图上传：完成 \(uploaded + dup) 项"
-                return
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isSyncing = false
+                self.isPausing = false
+                self.currentFileName = ""
+                self.activeHandle = nil
+                self.activeSyncTask = nil
+                self.resetFileProgress()
+                UIApplication.shared.isIdleTimerDisabled = false
             }
-            progressCurrent = idx + 1
-            currentFileName = "所选项目 \(progressCurrent)"
-            statusMessage = "正在无损上传 (\(progressCurrent)/\(progressTotal))..."
 
-            if let localID = pick.itemIdentifier,
-               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
-                let resources = PHAssetResource.assetResources(for: asset)
-                let isVid = asset.mediaType == .video
-                let primary = Self.pickPrimaryResource(from: resources, isVideo: isVid)
-                let preferFull = primary?.type == .fullSizePhoto
-                let paired = isVid ? nil : Self.pickPairedVideoResource(from: resources, preferFullSize: preferFull)
-                let item = LocalPhotoAsset(
-                    id: asset.localIdentifier,
-                    asset: asset,
-                    origName: primary?.originalFilename ?? (isVid ? "video.mov" : "photo.jpg"),
-                    estimatedSize: 0,
-                    isVideo: isVid,
-                    isLivePhoto: !isVid && (paired != nil || asset.mediaSubtypes.contains(.photoLive)),
-                    creationDate: asset.creationDate,
-                    isBackedUp: false
-                )
-                let outcome = await uploadSingleAsset(item, visibility: targetVis, client: client)
-                switch outcome {
-                case .uploaded: uploaded += 1
-                case .duplicate: dup += 1
-                case .failed: failed += 1
+            var uploaded = 0
+            var dup = 0
+            var failed = 0
+            let targetVis = self.defaultVisibility
+
+            for (idx, pick) in pickerItems.enumerated() {
+                if self.cancelRequested || handle.isCancelled || Task.isCancelled {
+                    self.statusMessage = "已暂停挑图上传：完成 \(uploaded + dup) 项，剩余 \(pickerItems.count - idx) 项"
+                    return
                 }
-            } else {
-                // 回退：通过 Transferable 导入
-                if let movie = try? await pick.loadTransferable(type: PickedMovieFile.self) {
-                    defer { try? FileManager.default.removeItem(at: movie.url) }
-                    do {
-                        let sha = try Self.streamingSHA256(fileURL: movie.url)
-                        let iso = ISO8601DateFormatter().string(from: Date())
-                        let thumb = Self.generateVideoThumbnail(from: AVURLAsset(url: movie.url))
-                        let resp = try await client.uploadPhotoFile(
-                            fileURL: movie.url,
-                            origName: movie.url.lastPathComponent,
-                            assetID: pick.itemIdentifier ?? "",
-                            mediaType: "video",
-                            takenAtISO: iso,
-                            width: 0, height: 0, duration: 0,
-                            sha256: sha,
-                            visibility: targetVis,
-                            latitude: nil, longitude: nil, altitude: nil, locationName: "",
-                            exif: nil,
-                            thumbJPEGData: thumb,
-                            liveVideoFileURL: nil, liveVideoOrigName: nil, liveVideoSHA256: nil
-                        )
-                        if resp.verified { uploaded += 1 } else { failed += 1 }
-                    } catch {
-                        lastError = error.localizedDescription
-                        failed += 1
-                    }
-                } else if let data = try? await pick.loadTransferable(type: Data.self) {
-                    let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("xph_raw_\(UUID().uuidString).jpg")
-                    defer { try? FileManager.default.removeItem(at: tempURL) }
-                    do {
-                        try data.write(to: tempURL)
-                        let sha = try Self.streamingSHA256(fileURL: tempURL)
-                        let exif = Self.extractExif(from: tempURL, fallbackDate: Date())
-                        let thumb = UIImage(data: data).flatMap { Self.resizedJPEG(from: $0, maxSide: 480) }
-                        let iso = ISO8601DateFormatter().string(from: Date())
-                        let resp = try await client.uploadPhotoFile(
-                            fileURL: tempURL,
-                            origName: "photo_\(idx + 1).jpg",
-                            assetID: pick.itemIdentifier ?? "",
-                            mediaType: "image",
-                            takenAtISO: iso,
-                            width: 0, height: 0, duration: 0,
-                            sha256: sha,
-                            visibility: targetVis,
-                            latitude: nil, longitude: nil, altitude: nil, locationName: "",
-                            exif: exif,
-                            thumbJPEGData: thumb,
-                            liveVideoFileURL: nil, liveVideoOrigName: nil, liveVideoSHA256: nil
-                        )
-                        if resp.verified { uploaded += 1 } else { failed += 1 }
-                    } catch {
-                        lastError = error.localizedDescription
-                        failed += 1
+                self.progressCurrent = idx + 1
+                self.currentFileName = "所选项目 \(self.progressCurrent)"
+                self.resetFileProgress()
+                self.statusMessage = "正在无损分片上传 (\(self.progressCurrent)/\(self.progressTotal))..."
+
+                if let localID = pick.itemIdentifier,
+                   let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
+                    let resources = PHAssetResource.assetResources(for: asset)
+                    let isVid = asset.mediaType == .video
+                    let primary = Self.pickPrimaryResource(from: resources, isVideo: isVid)
+                    let preferFull = primary?.type == .fullSizePhoto
+                    let paired = isVid ? nil : Self.pickPairedVideoResource(from: resources, preferFullSize: preferFull)
+                    let item = LocalPhotoAsset(
+                        id: asset.localIdentifier,
+                        asset: asset,
+                        origName: primary?.originalFilename ?? (isVid ? "video.mov" : "photo.jpg"),
+                        estimatedSize: 0,
+                        isVideo: isVid,
+                        isLivePhoto: !isVid && (paired != nil || asset.mediaSubtypes.contains(.photoLive)),
+                        creationDate: asset.creationDate,
+                        isBackedUp: false
+                    )
+                    let outcome = await self.uploadSingleAsset(item, visibility: targetVis, client: client, handle: handle)
+                    switch outcome {
+                    case .uploaded: uploaded += 1
+                    case .duplicate: dup += 1
+                    case .cancelled:
+                        self.lastError = nil
+                        self.statusMessage = "已暂停挑图上传：完成 \(uploaded + dup) 项，剩余 \(pickerItems.count - idx) 项"
+                        return
+                    case .failed: failed += 1
                     }
                 } else {
-                    failed += 1
+                    if let movie = try? await pick.loadTransferable(type: PickedMovieFile.self) {
+                        defer { try? FileManager.default.removeItem(at: movie.url) }
+                        do {
+                            let sha = try Self.streamingSHA256(fileURL: movie.url)
+                            let iso = ISO8601DateFormatter().string(from: Date())
+                            let thumb = Self.generateVideoThumbnail(from: AVURLAsset(url: movie.url))
+                            let resp = try await client.uploadPhotoChunked(
+                                fileURL: movie.url,
+                                origName: movie.url.lastPathComponent,
+                                assetID: pick.itemIdentifier ?? "",
+                                mediaType: "video",
+                                takenAtISO: iso,
+                                width: 0, height: 0, duration: 0,
+                                sha256: sha,
+                                visibility: targetVis,
+                                latitude: nil, longitude: nil, altitude: nil, locationName: "",
+                                exif: nil,
+                                thumbJPEGData: thumb,
+                                liveVideoFileURL: nil, liveVideoOrigName: nil, liveVideoSHA256: nil,
+                                handle: handle,
+                                onProgress: { [weak self] done, total, speed in
+                                    self?.fileUploadedBytes = done
+                                    self?.fileTotalBytes = total
+                                    self?.transferSpeedBytesPerSec = speed
+                                }
+                            )
+                            if resp.verified { uploaded += 1 } else { failed += 1 }
+                        } catch is CancellationError {
+                            self.lastError = nil
+                            self.statusMessage = "已暂停挑图上传：完成 \(uploaded + dup) 项，剩余 \(pickerItems.count - idx) 项"
+                            return
+                        } catch {
+                            self.lastError = error.localizedDescription
+                            failed += 1
+                        }
+                    } else if let data = try? await pick.loadTransferable(type: Data.self) {
+                        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("xph_raw_\(UUID().uuidString).jpg")
+                        defer { try? FileManager.default.removeItem(at: tempURL) }
+                        do {
+                            try data.write(to: tempURL)
+                            let sha = try Self.streamingSHA256(fileURL: tempURL)
+                            let exif = Self.extractExif(from: tempURL, fallbackDate: Date())
+                            let thumb = UIImage(data: data).flatMap { Self.resizedJPEG(from: $0, maxSide: 480) }
+                            let iso = ISO8601DateFormatter().string(from: Date())
+                            let resp = try await client.uploadPhotoChunked(
+                                fileURL: tempURL,
+                                origName: "photo_\(idx + 1).jpg",
+                                assetID: pick.itemIdentifier ?? "",
+                                mediaType: "image",
+                                takenAtISO: iso,
+                                width: 0, height: 0, duration: 0,
+                                sha256: sha,
+                                visibility: targetVis,
+                                latitude: nil, longitude: nil, altitude: nil, locationName: "",
+                                exif: exif,
+                                thumbJPEGData: thumb,
+                                liveVideoFileURL: nil, liveVideoOrigName: nil, liveVideoSHA256: nil,
+                                handle: handle,
+                                onProgress: { [weak self] done, total, speed in
+                                    self?.fileUploadedBytes = done
+                                    self?.fileTotalBytes = total
+                                    self?.transferSpeedBytesPerSec = speed
+                                }
+                            )
+                            if resp.verified { uploaded += 1 } else { failed += 1 }
+                        } catch is CancellationError {
+                            self.lastError = nil
+                            self.statusMessage = "已暂停挑图上传：完成 \(uploaded + dup) 项，剩余 \(pickerItems.count - idx) 项"
+                            return
+                        } catch {
+                            self.lastError = error.localizedDescription
+                            failed += 1
+                        }
+                    } else {
+                        failed += 1
+                    }
                 }
             }
+            self.statusMessage = "挑图上传完成：新增 \(uploaded) · 去重 \(dup)\(failed > 0 ? " · 失败 \(failed)" : "")"
         }
-        statusMessage = "挑图上传完成：新增 \(uploaded) · 去重 \(dup)\(failed > 0 ? " · 失败 \(failed)" : "")"
+        activeSyncTask = task
+        await task.value
     }
 
-    private enum UploadOutcome { case uploaded, duplicate, failed }
+    private enum UploadOutcome { case uploaded, duplicate, cancelled, failed }
 
     private func uploadSingleAsset(
         _ item: LocalPhotoAsset,
         visibility: PhotoVisibility,
-        client: PhotoAPIClient
+        client: PhotoAPIClient,
+        handle: ActiveTransferHandle
     ) async -> UploadOutcome {
         do {
-            let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName)
+            if handle.isCancelled || Task.isCancelled { return .cancelled }
+            let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName, handle: handle)
             defer { try? FileManager.default.removeItem(at: exportedURL) }
 
+            if handle.isCancelled || Task.isCancelled { return .cancelled }
             let localSHA = try Self.streamingSHA256(fileURL: exportedURL)
             let isoFormatter = ISO8601DateFormatter()
             isoFormatter.formatOptions = [.withInternetDateTime]
@@ -472,8 +549,8 @@ final class SelectiveSyncManager: ObservableObject {
             var liveURL: URL?
             var liveName: String?
             var liveSHA: String?
-            if !item.isVideo && item.isLivePhoto,
-               let paired = try? await Self.exportPairedLiveVideo(asset: item.asset, preferFullSize: preferFull) {
+            if !item.isVideo && item.isLivePhoto, !handle.isCancelled, !Task.isCancelled,
+               let paired = try? await Self.exportPairedLiveVideo(asset: item.asset, preferFullSize: preferFull, handle: handle) {
                 liveURL = paired.url
                 liveName = paired.origName
                 liveSHA = try? Self.streamingSHA256(fileURL: paired.url)
@@ -482,14 +559,16 @@ final class SelectiveSyncManager: ObservableObject {
                 if let lv = liveURL { try? FileManager.default.removeItem(at: lv) }
             }
 
+            if handle.isCancelled || Task.isCancelled { return .cancelled }
             let exif = item.isVideo ? nil : Self.extractExif(from: exportedURL, fallbackDate: item.creationDate)
             let loc = item.asset.location
             let lat = loc?.coordinate.latitude
             let lon = loc?.coordinate.longitude
             let alt = loc?.altitude
-            let placeName = await reverseGeocodeCached(location: loc)
+            let placeName = await reverseGeocodeCached(location: loc, handle: handle)
 
-            let resp = try await client.uploadPhotoFile(
+            if handle.isCancelled || Task.isCancelled { return .cancelled }
+            let resp = try await client.uploadPhotoChunked(
                 fileURL: exportedURL,
                 origName: item.origName,
                 assetID: item.id,
@@ -508,7 +587,13 @@ final class SelectiveSyncManager: ObservableObject {
                 thumbJPEGData: thumbData,
                 liveVideoFileURL: liveURL,
                 liveVideoOrigName: liveName,
-                liveVideoSHA256: liveSHA
+                liveVideoSHA256: liveSHA,
+                handle: handle,
+                onProgress: { [weak self] done, total, speed in
+                    self?.fileUploadedBytes = done
+                    self?.fileTotalBytes = total
+                    self?.transferSpeedBytesPerSec = speed
+                }
             )
 
             if resp.verified && resp.sha256.lowercased() == localSHA.lowercased() {
@@ -520,7 +605,15 @@ final class SelectiveSyncManager: ObservableObject {
             }
             lastError = "\(item.origName) SHA-256 校验未通过"
             return .failed
+        } catch is CancellationError {
+            return .cancelled
         } catch {
+            if let uErr = error as? URLError, uErr.code == .cancelled {
+                return .cancelled
+            }
+            if handle.isCancelled || Task.isCancelled {
+                return .cancelled
+            }
             lastError = "\(item.origName): \(error.localizedDescription)"
             return .failed
         }
@@ -539,24 +632,44 @@ final class SelectiveSyncManager: ObservableObject {
         return verified.count
     }
 
-    private func reverseGeocodeCached(location: CLLocation?) async -> String {
-        guard let location else { return "" }
+    private func reverseGeocodeCached(location: CLLocation?, handle: ActiveTransferHandle) async -> String {
+        guard let location, !handle.isCancelled, !Task.isCancelled else { return "" }
         let key = String(format: "%.2f,%.2f", location.coordinate.latitude, location.coordinate.longitude)
         if let hit = geocodeCache[key] { return hit }
         let geocoder = CLGeocoder()
-        if let placemarks = try? await geocoder.reverseGeocodeLocation(location),
-           let pm = placemarks.first {
-            let parts = [pm.administrativeArea, pm.locality, pm.subLocality, pm.name]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            // 去重保留顺序
-            var dedup: [String] = []
-            for p in parts where !dedup.contains(p) { dedup.append(p) }
-            let joined = dedup.prefix(3).joined(separator: " · ")
-            geocodeCache[key] = joined
-            return joined
+        handle.setGeocoder(geocoder)
+        defer { handle.setGeocoder(nil) }
+
+        let place: String = await withTaskGroup(of: String.self) { group in
+            group.addTask {
+                await withCheckedContinuation { cont in
+                    geocoder.reverseGeocodeLocation(location) { placemarks, _ in
+                        guard let pm = placemarks?.first else {
+                            cont.resume(returning: "")
+                            return
+                        }
+                        let parts = [pm.administrativeArea, pm.locality, pm.subLocality, pm.name]
+                            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        var dedup: [String] = []
+                        for p in parts where !dedup.contains(p) { dedup.append(p) }
+                        cont.resume(returning: dedup.prefix(3).joined(separator: " · "))
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                geocoder.cancelGeocode()
+                return ""
+            }
+            let first = await group.next() ?? ""
+            group.cancelAll()
+            return first
         }
-        return ""
+        if !place.isEmpty {
+            geocodeCache[key] = place
+        }
+        return place
     }
 
     // MARK: - Helpers
@@ -580,7 +693,11 @@ final class SelectiveSyncManager: ObservableObject {
             ?? resources.first(where: { $0.type == .fullSizePairedVideo })
     }
 
-    nonisolated private static func exportOriginalAssetToTemp(asset: PHAsset, origName: String) async throws -> URL {
+    nonisolated private static func exportOriginalAssetToTemp(
+        asset: PHAsset,
+        origName: String,
+        handle: ActiveTransferHandle
+    ) async throws -> URL {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let resource = pickPrimaryResource(from: resources, isVideo: asset.mediaType == .video) else {
             throw NSError(domain: "XiaoOPhoto", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到可用原件"])
@@ -591,14 +708,28 @@ final class SelectiveSyncManager: ObservableObject {
         let opts = PHAssetResourceRequestOptions()
         opts.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: opts) { error in
-                if let error { cont.resume(throwing: error) } else { cont.resume(returning: ()) }
+            let reqID = PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: opts) { error in
+                handle.setPhotoRequestID(nil)
+                if handle.isCancelled {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(throwing: CancellationError())
+                } else if let error {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
             }
+            handle.setPhotoRequestID(reqID)
         }
         return tempURL
     }
 
-    nonisolated private static func exportPairedLiveVideo(asset: PHAsset, preferFullSize: Bool) async throws -> (url: URL, origName: String)? {
+    nonisolated private static func exportPairedLiveVideo(
+        asset: PHAsset,
+        preferFullSize: Bool,
+        handle: ActiveTransferHandle
+    ) async throws -> (url: URL, origName: String)? {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let res = pickPairedVideoResource(from: resources, preferFullSize: preferFullSize) else { return nil }
         let name = res.originalFilename.isEmpty ? "live.MOV" : res.originalFilename
@@ -608,9 +739,19 @@ final class SelectiveSyncManager: ObservableObject {
         let opts = PHAssetResourceRequestOptions()
         opts.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: res, toFile: tempURL, options: opts) { error in
-                if let error { cont.resume(throwing: error) } else { cont.resume(returning: ()) }
+            let reqID = PHAssetResourceManager.default().writeData(for: res, toFile: tempURL, options: opts) { error in
+                handle.setPhotoRequestID(nil)
+                if handle.isCancelled {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(throwing: CancellationError())
+                } else if let error {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
             }
+            handle.setPhotoRequestID(reqID)
         }
         return (tempURL, name)
     }

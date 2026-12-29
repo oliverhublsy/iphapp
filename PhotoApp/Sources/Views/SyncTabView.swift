@@ -25,9 +25,9 @@ struct SyncTabView: View {
                         // 可选择手机相册勾选列表
                         selectiveAlbumsCard
 
-                        // 同步进度
+                        // 同步进度（队列进度 + 当前文件分片字节与速率）
                         if syncManager.isSyncing && syncManager.progressTotal > 0 {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 7) {
                                 HStack {
                                     Text(syncManager.currentFileName.isEmpty ? "正在同步..." : syncManager.currentFileName)
                                         .font(.caption.weight(.semibold))
@@ -43,6 +43,35 @@ struct SyncTabView: View {
                                     total: Double(syncManager.progressTotal)
                                 )
                                 .tint(PhotoPalette.green)
+
+                                if syncManager.fileTotalBytes > 0 {
+                                    ProgressView(
+                                        value: Double(syncManager.fileUploadedBytes),
+                                        total: Double(syncManager.fileTotalBytes)
+                                    )
+                                    .tint(PhotoPalette.accentBlue)
+                                    HStack {
+                                        Text("\(photoFormatBytes(syncManager.fileUploadedBytes)) / \(photoFormatBytes(syncManager.fileTotalBytes))")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(PhotoPalette.labelGray)
+                                        Spacer()
+                                        if syncManager.transferSpeedBytesPerSec > 100 {
+                                            Text("\(photoFormatBytes(Int64(syncManager.transferSpeedBytesPerSec)))/s · 分片续传")
+                                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                .foregroundStyle(PhotoPalette.cyan)
+                                        } else {
+                                            Text("分片断点续传中")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(PhotoPalette.cyan)
+                                        }
+                                    }
+                                }
+
+                                if client.activeTransferRoute == "公网域名" {
+                                    Text("提示：当前走公网跨境隧道（已启用 2MB 分片自动重试）；与香橙派连同一 Wi-Fi 可自动切局域网极速直连。")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(PhotoPalette.amber)
+                                }
                             }
                             .padding(13)
                             .liquidGlassCard(cornerRadius: 18)
@@ -89,7 +118,7 @@ struct SyncTabView: View {
                             }
                         } label: {
                             Label(
-                                syncManager.isSyncing ? "暂停同步" : "立即增量同步所选相册",
+                                syncManager.isPausing ? "正在暂停..." : (syncManager.isSyncing ? "暂停同步" : "立即增量同步所选相册"),
                                 systemImage: syncManager.isSyncing ? "pause.fill" : "arrow.up.circle.fill"
                             )
                             .font(.subheadline.weight(.bold))
@@ -103,7 +132,7 @@ struct SyncTabView: View {
                                     .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
                             }
                         }
-                        .disabled(syncManager.isScanning)
+                        .disabled(syncManager.isScanning || syncManager.isPausing)
 
                         // 安全清理手机本地副本（绝不删 NAS）
                         if !syncManager.backedUpItems.isEmpty {
