@@ -56,19 +56,21 @@ struct SyncTabView: View {
                                             .foregroundStyle(PhotoPalette.labelGray)
                                         Spacer()
                                         if syncManager.transferSpeedBytesPerSec > 100 {
-                                            Text("\(photoFormatBytes(Int64(syncManager.transferSpeedBytesPerSec)))/s · 分片续传")
+                                            let isLAN = client.activeTransferRoute.contains("局域网")
+                                            Text("\(photoFormatBytes(Int64(syncManager.transferSpeedBytesPerSec)))/s · \(isLAN ? "局域网 2通道" : "公网 4通道并发")")
                                                 .font(.system(size: 10, weight: .bold).monospacedDigit())
                                                 .foregroundStyle(PhotoPalette.cyan)
                                         } else {
-                                            Text("分片断点续传中")
+                                            let isLAN = client.activeTransferRoute.contains("局域网")
+                                            Text(isLAN ? "局域网 8MB×2 分片上传中" : "公网 1MB×4 并发分片中")
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(PhotoPalette.cyan)
                                         }
                                     }
                                 }
 
-                                if client.activeTransferRoute == "公网域名" {
-                                    Text("提示：当前走公网跨境隧道（已启用 2MB 分片自动重试）；与香橙派连同一 Wi-Fi 可自动切局域网极速直连。")
+                                if client.activeTransferRoute.contains("公网") {
+                                    Text("提示：当前已启用公网 HTTP/2 + 1MB×4 通道并发分片加速与小图双文件流水线；连同一 Wi-Fi 自动切局域网极速直连。")
                                         .font(.system(size: 10))
                                         .foregroundStyle(PhotoPalette.amber)
                                 }
@@ -206,12 +208,13 @@ struct SyncTabView: View {
                 }
                 Spacer()
                 if !client.activeTransferRoute.isEmpty {
-                    let isLAN = client.activeTransferRoute == "局域网直连"
+                    let isLAN = client.activeTransferRoute.contains("局域网")
+                    let routeBadge = isLAN ? "局域网极速直连" : "公网 4通道并发分片"
                     HStack(spacing: 5) {
                         Circle()
                             .fill(isLAN ? PhotoPalette.green : PhotoPalette.accentBlue)
                             .frame(width: 7, height: 7)
-                        Text(client.activeTransferRoute)
+                        Text(routeBadge)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(isLAN ? PhotoPalette.green : PhotoPalette.accentBlue)
                     }

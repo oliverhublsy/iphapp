@@ -4,13 +4,13 @@ import Photos
 import SwiftUI
 import UIKit
 
-/// 线程安全传输取消句柄：暂停同步时可立即切断底层 URLSession / PhotoKit 导出 / 地理编码
+/// 线程安全传输取消句柄：暂停同步时可立即切断所有并发 URLSession / PhotoKit 导出 / 地理编码
 final class ActiveTransferHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
-    private var currentTask: URLSessionTask?
-    private var currentPhotoRequestID: PHAssetResourceDataRequestID?
-    private var currentGeocoder: CLGeocoder?
+    private var activeTasks: Set<URLSessionTask> = []
+    private var activePhotoRequestIDs: Set<PHAssetResourceDataRequestID> = []
+    private var activeGeocoders: Set<CLGeocoder> = []
 
     var isCancelled: Bool {
         lock.lock()
@@ -18,56 +18,116 @@ final class ActiveTransferHandle: @unchecked Sendable {
         return cancelled
     }
 
-    func setTask(_ task: URLSessionTask?) {
+    func addTask(_ task: URLSessionTask) {
         let shouldCancelNow: Bool
         lock.lock()
-        currentTask = task
         shouldCancelNow = cancelled
+        if !shouldCancelNow {
+            activeTasks.insert(task)
+        }
         lock.unlock()
         if shouldCancelNow {
-            task?.cancel()
+            task.cancel()
         }
     }
 
-    func setPhotoRequestID(_ reqID: PHAssetResourceDataRequestID?) {
+    func removeTask(_ task: URLSessionTask) {
+        lock.lock()
+        activeTasks.remove(task)
+        lock.unlock()
+    }
+
+    func addPhotoRequestID(_ reqID: PHAssetResourceDataRequestID) {
         let shouldCancelNow: Bool
         lock.lock()
-        currentPhotoRequestID = reqID
         shouldCancelNow = cancelled
+        if !shouldCancelNow {
+            activePhotoRequestIDs.insert(reqID)
+        }
         lock.unlock()
-        if shouldCancelNow, let reqID {
+        if shouldCancelNow {
             PHAssetResourceManager.default().cancelDataRequest(reqID)
         }
     }
 
-    func setGeocoder(_ geocoder: CLGeocoder?) {
+    func removePhotoRequestID(_ reqID: PHAssetResourceDataRequestID) {
+        lock.lock()
+        activePhotoRequestIDs.remove(reqID)
+        lock.unlock()
+    }
+
+    func addGeocoder(_ geocoder: CLGeocoder) {
         let shouldCancelNow: Bool
         lock.lock()
-        currentGeocoder = geocoder
         shouldCancelNow = cancelled
+        if !shouldCancelNow {
+            activeGeocoders.insert(geocoder)
+        }
         lock.unlock()
         if shouldCancelNow {
-            geocoder?.cancelGeocode()
+            geocoder.cancelGeocode()
         }
+    }
+
+    func removeGeocoder(_ geocoder: CLGeocoder) {
+        lock.lock()
+        activeGeocoders.remove(geocoder)
+        lock.unlock()
     }
 
     func cancelAll() {
         lock.lock()
         cancelled = true
-        let task = currentTask
-        let reqID = currentPhotoRequestID
-        let geo = currentGeocoder
-        currentTask = nil
-        currentPhotoRequestID = nil
-        currentGeocoder = nil
+        let tasks = Array(activeTasks)
+        let reqIDs = Array(activePhotoRequestIDs)
+        let geos = Array(activeGeocoders)
+        activeTasks.removeAll()
+        activePhotoRequestIDs.removeAll()
+        activeGeocoders.removeAll()
         lock.unlock()
 
-        task?.cancel()
-        if let reqID {
+        for task in tasks {
+            task.cancel()
+        }
+        for reqID in reqIDs {
             PHAssetResourceManager.default().cancelDataRequest(reqID)
         }
-        geo?.cancelGeocode()
+        for geo in geos {
+            geo.cancelGeocode()
+        }
     }
+}
+
+private final class ChunkProgressTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private let startedAt: Date
+    private var completedBytes: Int64
+    private var sessionUploadedBytes: Int64 = 0
+
+    init(initialCompletedBytes: Int64) {
+        self.startedAt = Date()
+        self.completedBytes = max(0, initialCompletedBytes)
+    }
+
+    func addCompleted(delta: Int64, countedInSession: Bool) -> (done: Int64, speed: Double) {
+        lock.lock()
+        let safeDelta = max(0, delta)
+        completedBytes += safeDelta
+        if countedInSession {
+            sessionUploadedBytes += safeDelta
+        }
+        let done = completedBytes
+        let elapsed = max(0.05, Date().timeIntervalSince(startedAt))
+        let speed = Double(sessionUploadedBytes) / elapsed
+        lock.unlock()
+        return (done, speed)
+    }
+}
+
+private struct ChunkDescriptor: Sendable {
+    let index: Int
+    let offset: Int64
+    let length: Int
 }
 
 private struct ChunkInitPayload: Encodable {
@@ -93,6 +153,7 @@ private struct ChunkInitPayload: Encodable {
     let live_video_name: String
     let live_video_size: Int64
     let live_video_sha256: String
+    let thumb_b64: String?
 }
 
 private struct ChunkInitResponse: Decodable {
@@ -100,6 +161,8 @@ private struct ChunkInitResponse: Decodable {
     let upload_id: String?
     let received_bytes: Int64?
     let live_received_bytes: Int64?
+    let received_chunks: [Int]?
+    let live_received_chunks: [Int]?
     let thumb_received: Bool?
     let verified: Bool?
     let sha256: String?
@@ -111,6 +174,8 @@ private struct ChunkAckResponse: Decodable {
     let ok: Bool
     let part: String
     let received_bytes: Int64
+    let index: Int?
+    let written: Int64?
 }
 
 enum PhotoAPIError: LocalizedError {
@@ -200,7 +265,7 @@ final class PhotoAPIClient: ObservableObject {
         transferCfg.timeoutIntervalForRequest = 180
         transferCfg.timeoutIntervalForResource = 1800
         transferCfg.waitsForConnectivity = true
-        transferCfg.httpMaximumConnectionsPerHost = 2
+        transferCfg.httpMaximumConnectionsPerHost = 8
         self.transferSession = URLSession(configuration: transferCfg)
 
         let probeCfg = URLSessionConfiguration.ephemeral
@@ -505,7 +570,15 @@ final class PhotoAPIClient: ObservableObject {
         return try JSONDecoder().decode(VisibilityUpdateResponse.self, from: data).photo
     }
 
-    private func isRetryableError(_ error: Error) -> Bool {
+    private nonisolated static func parseErrorMessage(_ data: Data) -> String? {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = obj["error"] as? String {
+            return err
+        }
+        return nil
+    }
+
+    private nonisolated static func isRetryableErrorStatic(_ error: Error) -> Bool {
         if error is CancellationError { return false }
         if let urlErr = error as? URLError {
             switch urlErr.code {
@@ -521,7 +594,7 @@ final class PhotoAPIClient: ObservableObject {
         return false
     }
 
-    private func isRetryableHTTPStatus(_ code: Int) -> Bool {
+    private nonisolated static func isRetryableHTTPStatusStatic(_ code: Int) -> Bool {
         switch code {
         case 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524:
             return true
@@ -530,7 +603,8 @@ final class PhotoAPIClient: ObservableObject {
         }
     }
 
-    private func performCancellableRequest(
+    private nonisolated static func performCancellableRequest(
+        sessionRef: URLSession,
         _ request: URLRequest,
         bodyData: Data? = nil,
         handle: ActiveTransferHandle?
@@ -538,11 +612,13 @@ final class PhotoAPIClient: ObservableObject {
         if handle?.isCancelled == true || Task.isCancelled {
             throw CancellationError()
         }
-        let sessionRef = self.transferSession
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
+                var createdTask: URLSessionTask?
                 let completion: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
-                    handle?.setTask(nil)
+                    if let createdTask {
+                        handle?.removeTask(createdTask)
+                    }
                     if let error {
                         if let uErr = error as? URLError, uErr.code == .cancelled {
                             cont.resume(throwing: CancellationError())
@@ -563,7 +639,8 @@ final class PhotoAPIClient: ObservableObject {
                 } else {
                     task = sessionRef.dataTask(with: request, completionHandler: completion)
                 }
-                handle?.setTask(task)
+                createdTask = task
+                handle?.addTask(task)
                 if handle?.isCancelled == true || Task.isCancelled {
                     task.cancel()
                     return
@@ -575,8 +652,9 @@ final class PhotoAPIClient: ObservableObject {
         }
     }
 
-    private func performWithRetry(
-        makeRequest: (_ attempt: Int) -> URLRequest,
+    private nonisolated static func performWithRetryStatic(
+        sessionRef: URLSession,
+        makeRequest: @Sendable (_ attempt: Int) -> URLRequest,
         bodyData: Data? = nil,
         maxAttempts: Int = 4,
         handle: ActiveTransferHandle?
@@ -591,14 +669,17 @@ final class PhotoAPIClient: ObservableObject {
                 req.setValue("close", forHTTPHeaderField: "Connection")
             }
             do {
-                let (data, http) = try await performCancellableRequest(req, bodyData: bodyData, handle: handle)
+                let (data, http) = try await performCancellableRequest(
+                    sessionRef: sessionRef,
+                    req,
+                    bodyData: bodyData,
+                    handle: handle
+                )
                 if http.statusCode == 401 {
-                    token = ""
-                    currentUser = nil
                     throw PhotoAPIError.unauthorized
                 }
-                if isRetryableHTTPStatus(http.statusCode) && attempt < maxAttempts {
-                    lastErr = PhotoAPIError.serverError(parseError(data) ?? "服务器暂时繁忙 (\(http.statusCode))")
+                if isRetryableHTTPStatusStatic(http.statusCode) && attempt < maxAttempts {
+                    lastErr = PhotoAPIError.serverError(parseErrorMessage(data) ?? "服务器暂时繁忙 (\(http.statusCode))")
                     let waitNs = UInt64(min(8, attempt * 2)) * 1_000_000_000
                     try await Task.sleep(nanoseconds: waitNs)
                     continue
@@ -612,7 +693,7 @@ final class PhotoAPIClient: ObservableObject {
                     throw apiErr
                 }
                 lastErr = error
-                if isRetryableError(error) && attempt < maxAttempts {
+                if isRetryableErrorStatic(error) && attempt < maxAttempts {
                     let waitNs = UInt64(min(8, attempt * 2)) * 1_000_000_000
                     try await Task.sleep(nanoseconds: waitNs)
                     continue
@@ -623,7 +704,7 @@ final class PhotoAPIClient: ObservableObject {
         throw lastErr
     }
 
-    /// 分片断点续传上传（局域网 8MB/片，公网 2MB/片，自动重试 + 秒传去重 + 实时字节进度 + 毫秒级取消）
+    /// 多通道并发分片断点续传（公网 1MB×4 通道，局域网 8MB×2 通道，内联缩略图，自动重试 + 秒传去重 + 毫秒级取消）
     func uploadPhotoChunked(
         fileURL: URL,
         origName: String,
@@ -645,11 +726,16 @@ final class PhotoAPIClient: ObservableObject {
         liveVideoOrigName: String?,
         liveVideoSHA256: String?,
         handle: ActiveTransferHandle?,
-        onProgress: @MainActor (Int64, Int64, Double) -> Void
+        concurrencyOverride: Int? = nil,
+        onProgress: @escaping @MainActor @Sendable (Int64, Int64, Double) -> Void
     ) async throws -> PhotoUploadV2Response {
         let baseURL = await resolveFastBaseURL()
         let isLAN = URL(string: baseURL)?.host.map(Self.isPrivateHost) ?? false
-        let chunkSize = isLAN ? (8 * 1024 * 1024) : (2 * 1024 * 1024)
+        let chunkSize = isLAN ? (8 * 1024 * 1024) : (1 * 1024 * 1024)
+        let maxStreams = max(1, min(8, concurrencyOverride ?? (isLAN ? 2 : 4)))
+        let sessionRef = self.transferSession
+        let authToken = self.token
+        let deviceName = UIDevice.current.name
 
         let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -660,6 +746,11 @@ final class PhotoAPIClient: ObservableObject {
         }
         let totalTransferBytes = max(1, fileSize + liveSize)
         await onProgress(0, totalTransferBytes, 0)
+
+        let inlineThumbB64: String? = {
+            guard let td = thumbJPEGData, !td.isEmpty, td.count <= 250_000 else { return nil }
+            return td.base64EncodedString()
+        }()
 
         let initPayload = ChunkInitPayload(
             orig_name: origName,
@@ -672,7 +763,7 @@ final class PhotoAPIClient: ObservableObject {
             size: fileSize,
             sha256: sha256,
             visibility: visibility.rawValue,
-            device_name: UIDevice.current.name,
+            device_name: deviceName,
             latitude: latitude,
             longitude: longitude,
             altitude: altitude,
@@ -683,22 +774,32 @@ final class PhotoAPIClient: ObservableObject {
             exif_json: exif?.jsonString ?? "",
             live_video_name: (liveSize > 0 ? (liveVideoOrigName ?? "live.MOV") : ""),
             live_video_size: liveSize,
-            live_video_sha256: (liveSize > 0 ? (liveVideoSHA256 ?? "") : "")
+            live_video_sha256: (liveSize > 0 ? (liveVideoSHA256 ?? "") : ""),
+            thumb_b64: inlineThumbB64
         )
         let initBody = try JSONEncoder().encode(initPayload)
 
-        let (initData, initHTTP) = try await performWithRetry(
-            makeRequest: { _ in
-                var req = URLRequest(url: URL(string: "\(baseURL)/api/v2/photos/upload/init")!)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 35
-                req.setValue("Bearer \(self.token)", forHTTPHeaderField: "Authorization")
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                return req
-            },
-            bodyData: initBody,
-            handle: handle
-        )
+        let initData: Data
+        let initHTTP: HTTPURLResponse
+        do {
+            (initData, initHTTP) = try await Self.performWithRetryStatic(
+                sessionRef: sessionRef,
+                makeRequest: { _ in
+                    var req = URLRequest(url: URL(string: "\(baseURL)/api/v2/photos/upload/init")!)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 35
+                    req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    return req
+                },
+                bodyData: initBody,
+                handle: handle
+            )
+        } catch PhotoAPIError.unauthorized {
+            token = ""
+            currentUser = nil
+            throw PhotoAPIError.unauthorized
+        }
         guard (200...299).contains(initHTTP.statusCode) else {
             throw PhotoAPIError.serverError(parseError(initData) ?? "初始化上传失败 (\(initHTTP.statusCode))")
         }
@@ -720,81 +821,124 @@ final class PhotoAPIClient: ObservableObject {
             throw PhotoAPIError.invalidResponse
         }
 
-        var mainOffset = initResp.received_bytes ?? 0
-        var liveOffset = initResp.live_received_bytes ?? 0
+        let mainDoneSet = Set(initResp.received_chunks ?? [])
+        let liveDoneSet = Set(initResp.live_received_chunks ?? [])
         let thumbAlreadyDone = initResp.thumb_received ?? false
-        let startedAt = Date()
-        var sessionUploadedBytes: Int64 = 0
 
-        func uploadPart(partName: String, localURL: URL, totalSize: Int64, startOffset: Int64, otherSent: Int64) async throws {
-            var offset = min(max(0, startOffset), totalSize)
-            if offset >= totalSize && totalSize > 0 { return }
-            let fh = try FileHandle(forReadingFrom: localURL)
-            defer { try? fh.close() }
-
-            var conflictRetries = 0
+        func buildDescriptors(totalSize: Int64) -> [ChunkDescriptor] {
+            guard totalSize > 0 else { return [] }
+            var list: [ChunkDescriptor] = []
+            var offset: Int64 = 0
+            var idx = 0
             while offset < totalSize {
-                if handle?.isCancelled == true || Task.isCancelled {
-                    throw CancellationError()
-                }
-                try fh.seek(toOffset: UInt64(offset))
-                let remaining = totalSize - offset
-                let readCount = Int(min(Int64(chunkSize), remaining))
-                let chunkData = try fh.read(upToCount: readCount) ?? Data()
-                if chunkData.isEmpty { break }
+                let len = Int(min(Int64(chunkSize), totalSize - offset))
+                list.append(ChunkDescriptor(index: idx, offset: offset, length: len))
+                offset += Int64(len)
+                idx += 1
+            }
+            return list
+        }
 
-                let currentOffset = offset
-                let (ackData, ackHTTP) = try await performWithRetry(
-                    makeRequest: { _ in
-                        let url = URL(string: "\(baseURL)/api/v2/photos/upload/\(uploadID)/chunk?part=\(partName)&offset=\(currentOffset)")!
-                        var req = URLRequest(url: url)
-                        req.httpMethod = "PUT"
-                        req.timeoutInterval = isLAN ? 60 : 75
-                        req.setValue("Bearer \(self.token)", forHTTPHeaderField: "Authorization")
-                        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                        return req
-                    },
-                    bodyData: chunkData,
-                    maxAttempts: 4,
-                    handle: handle
-                )
+        let mainDescs = buildDescriptors(totalSize: fileSize)
+        let liveDescs = buildDescriptors(totalSize: liveSize)
+        let mainSkippedBytes = mainDescs.filter { mainDoneSet.contains($0.index) }.reduce(Int64(0)) { $0 + Int64($1.length) }
+        let liveSkippedBytes = liveDescs.filter { liveDoneSet.contains($0.index) }.reduce(Int64(0)) { $0 + Int64($1.length) }
+        let tracker = ChunkProgressTracker(initialCompletedBytes: mainSkippedBytes + liveSkippedBytes)
 
-                if ackHTTP.statusCode == 409 && conflictRetries < 3 {
-                    conflictRetries += 1
-                    if let obj = try? JSONSerialization.jsonObject(with: ackData) as? [String: Any],
-                       let srvBytes = (obj["received_bytes"] as? NSNumber)?.int64Value {
-                        offset = srvBytes
-                        continue
+        await onProgress(min(totalTransferBytes, mainSkippedBytes + liveSkippedBytes), totalTransferBytes, 0)
+
+        func uploadPartConcurrent(
+            partName: String,
+            localURL: URL,
+            descriptors: [ChunkDescriptor],
+            completedIndices: Set<Int>
+        ) async throws {
+            let pending = descriptors.filter { !completedIndices.contains($0.index) }
+            guard !pending.isEmpty else { return }
+
+            let streamCount = min(maxStreams, pending.count)
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    var nextIndex = 0
+
+                    func enqueueNext() {
+                        guard nextIndex < pending.count else { return }
+                        let desc = pending[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            if handle?.isCancelled == true || Task.isCancelled {
+                                throw CancellationError()
+                            }
+                            let chunkData: Data = try {
+                                let fh = try FileHandle(forReadingFrom: localURL)
+                                defer { try? fh.close() }
+                                try fh.seek(toOffset: UInt64(desc.offset))
+                                return try fh.read(upToCount: desc.length) ?? Data()
+                            }()
+                            guard chunkData.count == desc.length else {
+                                throw PhotoAPIError.serverError("读取本地文件分片失败")
+                            }
+
+                            let (ackData, ackHTTP) = try await Self.performWithRetryStatic(
+                                sessionRef: sessionRef,
+                                makeRequest: { _ in
+                                    let url = URL(string: "\(baseURL)/api/v2/photos/upload/\(uploadID)/chunk?part=\(partName)&index=\(desc.index)&offset=\(desc.offset)")!
+                                    var req = URLRequest(url: url)
+                                    req.httpMethod = "PUT"
+                                    req.timeoutInterval = isLAN ? 60 : 75
+                                    req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+                                    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                                    return req
+                                },
+                                bodyData: chunkData,
+                                maxAttempts: 4,
+                                handle: handle
+                            )
+                            guard (200...299).contains(ackHTTP.statusCode) else {
+                                throw PhotoAPIError.serverError(Self.parseErrorMessage(ackData) ?? "分片上传失败 (\(ackHTTP.statusCode))")
+                            }
+                            _ = try JSONDecoder().decode(ChunkAckResponse.self, from: ackData)
+                            let snap = tracker.addCompleted(delta: Int64(desc.length), countedInSession: true)
+                            await onProgress(min(totalTransferBytes, snap.done), totalTransferBytes, snap.speed)
+                        }
+                    }
+
+                    for _ in 0..<streamCount {
+                        enqueueNext()
+                    }
+                    while try await group.next() != nil {
+                        if handle?.isCancelled == true || Task.isCancelled {
+                            group.cancelAll()
+                            throw CancellationError()
+                        }
+                        enqueueNext()
                     }
                 }
-                guard (200...299).contains(ackHTTP.statusCode) else {
-                    throw PhotoAPIError.serverError(parseError(ackData) ?? "分片上传失败 (\(ackHTTP.statusCode))")
-                }
-                let ack = try JSONDecoder().decode(ChunkAckResponse.self, from: ackData)
-                let delta = max(0, ack.received_bytes - offset)
-                offset = ack.received_bytes
-                sessionUploadedBytes += delta
-                let elapsed = max(0.05, Date().timeIntervalSince(startedAt))
-                let speed = Double(sessionUploadedBytes) / elapsed
-                await onProgress(min(totalTransferBytes, otherSent + offset), totalTransferBytes, speed)
+            } catch PhotoAPIError.unauthorized {
+                token = ""
+                currentUser = nil
+                throw PhotoAPIError.unauthorized
             }
         }
 
-        await onProgress(min(totalTransferBytes, mainOffset + liveOffset), totalTransferBytes, 0)
+        // 1. 并发上传主原文件分片
+        try await uploadPartConcurrent(
+            partName: "file",
+            localURL: fileURL,
+            descriptors: mainDescs,
+            completedIndices: mainDoneSet
+        )
 
-        // 1. 上传主原文件分片
-        try await uploadPart(partName: "file", localURL: fileURL, totalSize: fileSize, startOffset: mainOffset, otherSent: liveOffset)
-        mainOffset = fileSize
-
-        // 2. 上传缩略图（可选，失败不阻塞归档）
-        if !thumbAlreadyDone, let thumbData = thumbJPEGData, !thumbData.isEmpty {
-            _ = try? await performWithRetry(
+        // 2. 仅在 init 未内联缩略图时补传缩略图（可选，失败不阻塞归档）
+        if !thumbAlreadyDone && inlineThumbB64 == nil, let thumbData = thumbJPEGData, !thumbData.isEmpty {
+            _ = try? await Self.performWithRetryStatic(
+                sessionRef: sessionRef,
                 makeRequest: { _ in
                     let url = URL(string: "\(baseURL)/api/v2/photos/upload/\(uploadID)/chunk?part=thumb&offset=0")!
                     var req = URLRequest(url: url)
                     req.httpMethod = "PUT"
                     req.timeoutInterval = 30
-                    req.setValue("Bearer \(self.token)", forHTTPHeaderField: "Authorization")
+                    req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
                     req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
                     return req
                 },
@@ -804,27 +948,40 @@ final class PhotoAPIClient: ObservableObject {
             )
         }
 
-        // 3. 上传实况配对视频分片
+        // 3. 并发上传实况配对视频分片
         if let lvURL = liveVideoFileURL, liveSize > 0 {
-            try await uploadPart(partName: "live_video", localURL: lvURL, totalSize: liveSize, startOffset: liveOffset, otherSent: mainOffset)
-            liveOffset = liveSize
+            try await uploadPartConcurrent(
+                partName: "live_video",
+                localURL: lvURL,
+                descriptors: liveDescs,
+                completedIndices: liveDoneSet
+            )
         }
 
         // 4. 通知服务端校验 SHA-256 并原子归档（只读 0o444）
-        let (compData, compHTTP) = try await performWithRetry(
-            makeRequest: { _ in
-                let url = URL(string: "\(baseURL)/api/v2/photos/upload/\(uploadID)/complete")!
-                var req = URLRequest(url: url)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 90
-                req.setValue("Bearer \(self.token)", forHTTPHeaderField: "Authorization")
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                return req
-            },
-            bodyData: Data("{}".utf8),
-            maxAttempts: 3,
-            handle: handle
-        )
+        let compData: Data
+        let compHTTP: HTTPURLResponse
+        do {
+            (compData, compHTTP) = try await Self.performWithRetryStatic(
+                sessionRef: sessionRef,
+                makeRequest: { _ in
+                    let url = URL(string: "\(baseURL)/api/v2/photos/upload/\(uploadID)/complete")!
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 90
+                    req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    return req
+                },
+                bodyData: Data("{}".utf8),
+                maxAttempts: 3,
+                handle: handle
+            )
+        } catch PhotoAPIError.unauthorized {
+            token = ""
+            currentUser = nil
+            throw PhotoAPIError.unauthorized
+        }
         guard (200...299).contains(compHTTP.statusCode) else {
             throw PhotoAPIError.serverError(parseError(compData) ?? "完成校验失败 (\(compHTTP.statusCode))")
         }

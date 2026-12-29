@@ -72,6 +72,7 @@ final class SelectiveSyncManager: ObservableObject {
     private var cancelRequested = false
     private var activeHandle: ActiveTransferHandle?
     private var activeSyncTask: Task<Void, Never>?
+    private var activeFileProgress: [String: (done: Int64, total: Int64, speed: Double)] = [:]
     private var geocodeCache: [String: String] = [:]
 
     init() {
@@ -308,9 +309,31 @@ final class SelectiveSyncManager: ObservableObject {
     }
 
     private func resetFileProgress() {
+        activeFileProgress.removeAll()
         fileUploadedBytes = 0
         fileTotalBytes = 0
         transferSpeedBytesPerSec = 0
+    }
+
+    private func updateFileProgress(key: String, done: Int64, total: Int64, speed: Double) {
+        activeFileProgress[key] = (done: done, total: total, speed: speed)
+        var sumDone: Int64 = 0
+        var sumTotal: Int64 = 0
+        var sumSpeed: Double = 0
+        for entry in activeFileProgress.values {
+            sumDone += entry.done
+            sumTotal += entry.total
+            sumSpeed += entry.speed
+        }
+        fileUploadedBytes = sumDone
+        fileTotalBytes = sumTotal
+        if sumSpeed > 0 {
+            transferSpeedBytesPerSec = sumSpeed
+        }
+    }
+
+    private func clearFileProgress(key: String) {
+        activeFileProgress.removeValue(forKey: key)
     }
 
     private func runQueue(_ queue: [LocalPhotoAsset], client: PhotoAPIClient) async {
@@ -337,29 +360,110 @@ final class SelectiveSyncManager: ObservableObject {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
 
+            _ = await client.resolveFastBaseURL()
+            let isPublicRoute = client.activeTransferRoute.contains("公网")
+            let smallThreshold: Int64 = 6 * 1024 * 1024
+
             var uploaded = 0
             var dup = 0
             var failed = 0
             let targetVis = self.defaultVisibility
+            var idx = 0
 
-            for (idx, item) in queue.enumerated() {
+            while idx < queue.count {
                 if self.cancelRequested || handle.isCancelled || Task.isCancelled {
                     self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项（下次同步自动断点续传）"
                     return
                 }
-                self.progressCurrent = idx + 1
-                self.currentFileName = item.origName
-                self.resetFileProgress()
-                self.statusMessage = "正在分片同步 (\(self.progressCurrent)/\(self.progressTotal)) · \(item.origName)"
-                let outcome = await self.uploadSingleAsset(item, visibility: targetVis, client: client, handle: handle)
-                switch outcome {
-                case .uploaded: uploaded += 1
-                case .duplicate: dup += 1
-                case .cancelled:
-                    self.lastError = nil
-                    self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项（下次同步自动断点续传）"
-                    return
-                case .failed: failed += 1
+
+                let first = queue[idx]
+                let canPairSmall = isPublicRoute
+                    && first.estimatedSize > 0
+                    && first.estimatedSize < smallThreshold
+                    && idx + 1 < queue.count
+                    && queue[idx + 1].estimatedSize > 0
+                    && queue[idx + 1].estimatedSize < smallThreshold
+
+                if canPairSmall {
+                    let second = queue[idx + 1]
+                    self.progressCurrent = min(queue.count, idx + 2)
+                    self.currentFileName = "\(first.origName) 等 2 项"
+                    self.resetFileProgress()
+                    self.statusMessage = "正在双文件流水线并发同步 (\(idx + 1)-\(idx + 2)/\(self.progressTotal))..."
+
+                    let outcomes: [UploadOutcome] = await withTaskGroup(of: (Int, UploadOutcome).self) { group in
+                        group.addTask {
+                            let res = await self.uploadSingleAsset(
+                                first,
+                                visibility: targetVis,
+                                client: client,
+                                handle: handle,
+                                concurrencyOverride: 2
+                            )
+                            return (0, res)
+                        }
+                        group.addTask {
+                            let res = await self.uploadSingleAsset(
+                                second,
+                                visibility: targetVis,
+                                client: client,
+                                handle: handle,
+                                concurrencyOverride: 2
+                            )
+                            return (1, res)
+                        }
+                        var results: [UploadOutcome] = []
+                        for await (_, outcome) in group {
+                            results.append(outcome)
+                        }
+                        return results
+                    }
+
+                    var sawCancel = false
+                    var completedInPair = 0
+                    for out in outcomes {
+                        switch out {
+                        case .uploaded:
+                            uploaded += 1
+                            completedInPair += 1
+                        case .duplicate:
+                            dup += 1
+                            completedInPair += 1
+                        case .cancelled:
+                            sawCancel = true
+                        case .failed:
+                            failed += 1
+                        }
+                    }
+                    if sawCancel {
+                        self.lastError = nil
+                        let remaining = max(0, queue.count - (idx + completedInPair))
+                        self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(remaining) 项（下次同步自动断点续传）"
+                        return
+                    }
+                    idx += 2
+                } else {
+                    self.progressCurrent = idx + 1
+                    self.currentFileName = first.origName
+                    self.resetFileProgress()
+                    self.statusMessage = "正在并发分片同步 (\(self.progressCurrent)/\(self.progressTotal)) · \(first.origName)"
+                    let outcome = await self.uploadSingleAsset(
+                        first,
+                        visibility: targetVis,
+                        client: client,
+                        handle: handle,
+                        concurrencyOverride: nil
+                    )
+                    switch outcome {
+                    case .uploaded: uploaded += 1
+                    case .duplicate: dup += 1
+                    case .cancelled:
+                        self.lastError = nil
+                        self.statusMessage = "已暂停：完成 \(uploaded + dup) 项，剩余 \(queue.count - idx) 项（下次同步自动断点续传）"
+                        return
+                    case .failed: failed += 1
+                    }
+                    idx += 1
                 }
             }
             self.statusMessage = "同步完成：新增 \(uploaded) · 去重 \(dup)\(failed > 0 ? " · 失败 \(failed)" : "")"
@@ -526,8 +630,11 @@ final class SelectiveSyncManager: ObservableObject {
         _ item: LocalPhotoAsset,
         visibility: PhotoVisibility,
         client: PhotoAPIClient,
-        handle: ActiveTransferHandle
+        handle: ActiveTransferHandle,
+        concurrencyOverride: Int? = nil
     ) async -> UploadOutcome {
+        let progressKey = item.id
+        defer { self.clearFileProgress(key: progressKey) }
         do {
             if handle.isCancelled || Task.isCancelled { return .cancelled }
             let exportedURL = try await Self.exportOriginalAssetToTemp(asset: item.asset, origName: item.origName, handle: handle)
@@ -589,10 +696,9 @@ final class SelectiveSyncManager: ObservableObject {
                 liveVideoOrigName: liveName,
                 liveVideoSHA256: liveSHA,
                 handle: handle,
+                concurrencyOverride: concurrencyOverride,
                 onProgress: { [weak self] done, total, speed in
-                    self?.fileUploadedBytes = done
-                    self?.fileTotalBytes = total
-                    self?.transferSpeedBytesPerSec = speed
+                    self?.updateFileProgress(key: progressKey, done: done, total: total, speed: speed)
                 }
             )
 
@@ -637,8 +743,8 @@ final class SelectiveSyncManager: ObservableObject {
         let key = String(format: "%.2f,%.2f", location.coordinate.latitude, location.coordinate.longitude)
         if let hit = geocodeCache[key] { return hit }
         let geocoder = CLGeocoder()
-        handle.setGeocoder(geocoder)
-        defer { handle.setGeocoder(nil) }
+        handle.addGeocoder(geocoder)
+        defer { handle.removeGeocoder(geocoder) }
 
         let place: String = await withTaskGroup(of: String.self) { group in
             group.addTask {
@@ -706,6 +812,7 @@ final class SelectiveSyncManager: ObservableObject {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             var writeError: Error?
             var finished = false
+            var createdReqID: PHAssetResourceDataRequestID?
             let stateLock = NSLock()
             func finishOnce(_ result: Result<Void, Error>) {
                 stateLock.lock()
@@ -714,9 +821,12 @@ final class SelectiveSyncManager: ObservableObject {
                     return
                 }
                 finished = true
+                let reqToRemove = createdReqID
                 stateLock.unlock()
                 try? outHandle.close()
-                handle.setPhotoRequestID(nil)
+                if let reqToRemove {
+                    handle.removePhotoRequestID(reqToRemove)
+                }
                 switch result {
                 case .success:
                     cont.resume(returning: ())
@@ -757,7 +867,13 @@ final class SelectiveSyncManager: ObservableObject {
                     }
                 }
             )
-            handle.setPhotoRequestID(reqID)
+            stateLock.lock()
+            createdReqID = reqID
+            let alreadyDone = finished
+            stateLock.unlock()
+            if !alreadyDone {
+                handle.addPhotoRequestID(reqID)
+            }
         }
     }
 
