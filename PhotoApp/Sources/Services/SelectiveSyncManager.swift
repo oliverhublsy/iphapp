@@ -693,6 +693,74 @@ final class SelectiveSyncManager: ObservableObject {
             ?? resources.first(where: { $0.type == .fullSizePairedVideo })
     }
 
+    nonisolated private static func streamResourceToFile(
+        resource: PHAssetResource,
+        to tempURL: URL,
+        handle: ActiveTransferHandle
+    ) async throws {
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        let outHandle = try FileHandle(forWritingTo: tempURL)
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            var writeError: Error?
+            var finished = false
+            let stateLock = NSLock()
+            func finishOnce(_ result: Result<Void, Error>) {
+                stateLock.lock()
+                if finished {
+                    stateLock.unlock()
+                    return
+                }
+                finished = true
+                stateLock.unlock()
+                try? outHandle.close()
+                handle.setPhotoRequestID(nil)
+                switch result {
+                case .success:
+                    cont.resume(returning: ())
+                case .failure(let err):
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(throwing: err)
+                }
+            }
+
+            let reqID = PHAssetResourceManager.default().requestData(
+                for: resource,
+                options: opts,
+                dataReceivedHandler: { chunk in
+                    stateLock.lock()
+                    if finished || writeError != nil || handle.isCancelled {
+                        stateLock.unlock()
+                        return
+                    }
+                    do {
+                        try outHandle.write(contentsOf: chunk)
+                    } catch {
+                        writeError = error
+                    }
+                    stateLock.unlock()
+                },
+                completionHandler: { error in
+                    stateLock.lock()
+                    let localErr = writeError
+                    stateLock.unlock()
+                    if handle.isCancelled {
+                        finishOnce(.failure(CancellationError()))
+                    } else if let localErr {
+                        finishOnce(.failure(localErr))
+                    } else if let error {
+                        finishOnce(.failure(error))
+                    } else {
+                        finishOnce(.success(()))
+                    }
+                }
+            )
+            handle.setPhotoRequestID(reqID)
+        }
+    }
+
     nonisolated private static func exportOriginalAssetToTemp(
         asset: PHAsset,
         origName: String,
@@ -705,23 +773,7 @@ final class SelectiveSyncManager: ObservableObject {
         let ext = (origName as NSString).pathExtension
         let safeExt = ext.isEmpty ? (asset.mediaType == .video ? "mov" : "jpg") : ext
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("xph_orig_\(UUID().uuidString).\(safeExt)")
-        let opts = PHAssetResourceRequestOptions()
-        opts.isNetworkAccessAllowed = true
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let reqID = PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: opts) { error in
-                handle.setPhotoRequestID(nil)
-                if handle.isCancelled {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    cont.resume(throwing: CancellationError())
-                } else if let error {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: ())
-                }
-            }
-            handle.setPhotoRequestID(reqID)
-        }
+        try await streamResourceToFile(resource: resource, to: tempURL, handle: handle)
         return tempURL
     }
 
@@ -736,23 +788,7 @@ final class SelectiveSyncManager: ObservableObject {
         let ext = (name as NSString).pathExtension
         let safeExt = ext.isEmpty ? "mov" : ext
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("xph_lv_\(UUID().uuidString).\(safeExt)")
-        let opts = PHAssetResourceRequestOptions()
-        opts.isNetworkAccessAllowed = true
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let reqID = PHAssetResourceManager.default().writeData(for: res, toFile: tempURL, options: opts) { error in
-                handle.setPhotoRequestID(nil)
-                if handle.isCancelled {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    cont.resume(throwing: CancellationError())
-                } else if let error {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: ())
-                }
-            }
-            handle.setPhotoRequestID(reqID)
-        }
+        try await streamResourceToFile(resource: res, to: tempURL, handle: handle)
         return (tempURL, name)
     }
 
