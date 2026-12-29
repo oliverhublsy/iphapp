@@ -1,0 +1,203 @@
+name: Build XiaoO Photo IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "PhotoApp/**"
+      - ".github/scripts/generate_sidestore_source.py"
+      - ".github/workflows/build-photo-ipa.yml"
+  pull_request:
+    paths:
+      - "PhotoApp/**"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS Runner（默认 macos-26-intel）"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-15
+          - macos-latest
+
+concurrency:
+  group: build-photo-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.marketing_version }}
+      build_version: ${{ steps.version.outputs.build_version }}
+      tag: ${{ steps.version.outputs.tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute version
+        id: version
+        run: |
+          BUILD_NUM="${{ github.run_number }}"
+          MARKETING_VER="1.0.${BUILD_NUM}"
+          echo "build_version=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "marketing_version=${MARKETING_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=photo-build-${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${MARKETING_VER} (build ${BUILD_NUM})"
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        working-directory: PhotoApp
+        run: xcodegen generate
+
+      - name: Build (Release, iphoneos, no signing)
+        working-directory: PhotoApp
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project XiaoOPhoto.xcodeproj \
+            -scheme XiaoOPhoto \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="${{ steps.version.outputs.marketing_version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build_version }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: PhotoApp
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/XiaoOPhoto.app"
+          test -d "$APP_PATH" || { echo "找不到 $APP_PATH"; exit 1; }
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry XiaoOPhoto.ipa Payload
+          ls -lh XiaoOPhoto.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaoOPhoto-ipa
+          path: PhotoApp/XiaoOPhoto.ipa
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: XiaoOPhoto-ipa
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_VERSION: ${{ needs.build.outputs.build_version }}
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          NOTES="XiaoO 相册 ${VERSION} (build ${BUILD_VERSION})
+
+          最近提交：${COMMIT_MSG}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/XiaoOPhoto.ipa --clobber
+            gh release edit "$TAG" --title "XiaoO 相册 ${VERSION}" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/XiaoOPhoto.ipa \
+              --title "XiaoO 相册 ${VERSION}" \
+              --notes "$NOTES"
+          fi
+
+      - name: Update SideStore source branch (apps.json)
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_VERSION: ${{ needs.build.outputs.build_version }}
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+
+          mkdir -p source-repo
+          if git ls-remote --exit-code --heads origin source >/dev/null 2>&1; then
+            git clone --branch source --single-branch "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" source-repo
+          else
+            git -C source-repo init -b source
+            git -C source-repo remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          fi
+
+          cp PhotoApp/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png source-repo/PhotoAppIcon.png
+
+          python3 .github/scripts/generate_sidestore_source.py \
+            --repo "${{ github.repository }}" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --build-version "$BUILD_VERSION" \
+            --ipa dist/XiaoOPhoto.ipa \
+            --info-plist PhotoApp/Support/Info.plist \
+            --project-yml PhotoApp/project.yml \
+            --output source-repo/apps.json \
+            --release-notes "$COMMIT_MSG" \
+            --max-versions 10 \
+            --source-branch source \
+            --icon-name PhotoAppIcon.png \
+            --app-subtitle "家庭私有云液态玻璃相册（实况无损 · 多人权限 · 只读防删）" \
+            --app-description "XiaoO 相册是专为家庭香橙派 NAS 打造的 iOS 液态玻璃相册，支持按相簿选择同步、保留实况/EXIF/GPS/拍摄时间无损下载、9/7/5/3 列双指缩放浏览、多成员私密隔离与超级管理员全库穿透查看，并强制只读防删改保护。" \
+            --app-category photo-video \
+            --tint-color "#4D82FC"
+
+          cd source-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps.json PhotoAppIcon.png
+          if git diff --cached --quiet; then
+            echo "No changes to source branch."
+          else
+            git commit -m "Update SideStore source for XiaoO 相册 ${VERSION} (build ${BUILD_VERSION})"
+            git push origin source
+          fi
+
+      - name: Prune old photo releases (keep latest 10)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAGS=$(gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("photo-build-"))')
+          COUNT=0
+          for OLD_TAG in $TAGS; do
+            COUNT=$((COUNT + 1))
+            if [ "$COUNT" -gt 10 ]; then
+              echo "Deleting old release and tag: $OLD_TAG"
+              gh release delete "$OLD_TAG" --yes --cleanup-tag || true
+            fi
+          done

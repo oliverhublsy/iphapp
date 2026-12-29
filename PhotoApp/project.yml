@@ -1,0 +1,30 @@
+# XcodeGen 配置：在云端 macOS 上自动生成 XiaoOPhoto.xcodeproj
+name: XiaoOPhoto
+
+options:
+  bundleIdPrefix: com.example.xiaoo
+  deploymentTarget:
+    iOS: "17.0"
+
+targets:
+  XiaoOPhoto:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_NAME: XiaoOPhoto
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.xiaoo.photo
+        INFOPLIST_FILE: Support/Info.plist
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
