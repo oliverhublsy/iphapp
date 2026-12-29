@@ -297,13 +297,14 @@ final class PhotoAPIClient: ObservableObject {
         quotaGB: Int
     ) async throws -> FamilyUser {
         let quotaBytes = Int64(max(0, quotaGB)) * 1024 * 1024 * 1024
-        let body = try JSONSerialization.data(withJSONObject: [
+        let payload: [String: Any] = [
             "username": username,
             "display_name": displayName,
             "password": password,
             "avatar_color": avatarColor,
             "quota_bytes": quotaBytes
-        ])
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
         let data = try await send(method: "POST", path: "/api/v2/users", body: body, contentType: "application/json")
         struct Resp: Codable { let ok: Bool; let user: FamilyUser }
         return try JSONDecoder().decode(Resp.self, from: data).user
@@ -357,9 +358,10 @@ final class PhotoAPIClient: ObservableObject {
     }
 
     func checkExistingPhotos(items: [PhotoCheckItemPayload]) async throws -> PhotoCheckResponse {
-        let body = try JSONSerialization.data(withJSONObject: [
-            "items": items.map { ["asset_id": $0.asset_id, "orig_name": $0.orig_name, "size": $0.size] }
-        ])
+        struct CheckPayload: Encodable {
+            let items: [PhotoCheckItemPayload]
+        }
+        let body = try JSONEncoder().encode(CheckPayload(items: items))
         let data = try await send(method: "POST", path: "/api/v2/photos/check", body: body, contentType: "application/json")
         return try JSONDecoder().decode(PhotoCheckResponse.self, from: data)
     }
