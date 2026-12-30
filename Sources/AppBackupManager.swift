@@ -22,6 +22,9 @@ struct XiaoOBackupPayload: Codable {
     // 首页倒计时与牧场树木/草丛布局
     let sevenDayOriginTimestamp: Double
     let pasture: PastureSnapshot?
+
+    // 高项离线刷题进度、错题本、收藏与草稿（可选，兼容旧备份）
+    let quizProgress: QuizProgressSnapshot?
 }
 
 enum AppBackupError: LocalizedError {
@@ -58,7 +61,8 @@ enum AppBackupManager {
             heatmapThemeRaw: track.theme.rawValue,
             mapBackdropStyleRaw: track.mapStyleRawValue,
             sevenDayOriginTimestamp: origin,
-            pasture: PastureStorage.load()
+            pasture: PastureStorage.load(),
+            quizProgress: QuizProgressStorage.load()
         )
 
         let encoder = JSONEncoder()
@@ -131,9 +135,20 @@ enum AppBackupManager {
             NotificationCenter.default.post(name: .xiaooDidRestoreBackup, object: nil)
         }
 
+        // 5. 恢复高项离线刷题进度与草稿
+        var quizSummary = ""
+        if let incomingQuiz = payload.quizProgress {
+            let finalQuiz = merge
+                ? QuizProgressStorage.merge(incoming: incomingQuiz, into: QuizProgressStorage.load())
+                : incomingQuiz
+            QuizProgressStorage.save(finalQuiz)
+            NotificationCenter.default.post(name: .xiaooDidRestoreQuizBackup, object: nil)
+            quizSummary = "、\(finalQuiz.done.count) 道刷题记录"
+        }
+
         let totalPoints = payload.trackSessions.reduce(0) { $0 + $1.points.count }
         let modeText = merge ? "合并导入" : "覆盖恢复"
-        return "\(modeText)成功：\(payload.savedPackets.count) 个蓝牙数据包、\(payload.trackSessions.count) 段轨迹（\(totalPoints) 点）及牧场配置"
+        return "\(modeText)成功：\(payload.savedPackets.count) 个蓝牙数据包、\(payload.trackSessions.count) 段轨迹（\(totalPoints) 点）\(quizSummary)及牧场配置"
     }
 }
 

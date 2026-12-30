@@ -5,6 +5,7 @@ enum AppTab: Hashable {
     case bluetooth
     case track
     case nas
+    case quiz
 }
 
 struct ContentView: View {
@@ -64,6 +65,12 @@ struct ContentView: View {
                 Label("个人云", systemImage: "server.rack")
             }
             .tag(AppTab.nas)
+
+            QuizRootView()
+                .tabItem {
+                    Label("刷题", systemImage: "book.closed.fill")
+                }
+                .tag(AppTab.quiz)
         }
         .tint(BLEPalette.accentBlue)
         .preferredColorScheme(.dark)
