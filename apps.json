@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.58",
+          "buildVersion": "58",
+          "date": "2026-12-30T09:40:57Z",
+          "localizedDescription": "新增「刷题」Tab：内置2027高项离线题库(3686单选+209案例+64论文)",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-58/HelloiPhone.ipa",
+          "size": 3946901,
+          "sha256": "4aaffb1c8468d25ffca7cf2a188b43aaa395981ddc281b67e8667687b1c25e27",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.57",
           "buildVersion": "57",
           "date": "2026-12-29T13:22:57Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-47/HelloiPhone.ipa",
           "size": 2298006,
           "sha256": "65796bb48c42ed8348f61d3ed011b604bddc021ea257f59464534dce6c390ba4",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.46",
-          "buildVersion": "46",
-          "date": "2026-12-22T08:51:44Z",
-          "localizedDescription": "移除远程 Tab，停止记录时自动备份轨迹至 NAS，精简个人云并对调相册备份按钮",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-46/HelloiPhone.ipa",
-          "size": 2297759,
-          "sha256": "6da54468f6378feaceefaa11cfb35b9c234ea60dcf3db8fbe7494a9f15793ac2",
           "minOSVersion": "17.0"
         }
       ],
