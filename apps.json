@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.59",
+          "buildVersion": "59",
+          "date": "2026-12-31T02:27:23Z",
+          "localizedDescription": "临时预设刷题进度：已刷单选2631题、正确率89%",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-59/HelloiPhone.ipa",
+          "size": 3954805,
+          "sha256": "ca13f48a560a5e21d246cf12af90ada7046af7571b80fc470f57cd9aaafe7a80",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.58",
           "buildVersion": "58",
           "date": "2026-12-30T09:40:57Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-48/HelloiPhone.ipa",
           "size": 2309829,
           "sha256": "1b925491f6065d278601a84451b8a0e71b665beb4570c80594e7a01a0743745e",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.47",
-          "buildVersion": "47",
-          "date": "2026-12-22T09:18:57Z",
-          "localizedDescription": "轨迹配色更新为翡翠绿和月光白，兼容旧设置及备份",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-47/HelloiPhone.ipa",
-          "size": 2298006,
-          "sha256": "65796bb48c42ed8348f61d3ed011b604bddc021ea257f59464534dce6c390ba4",
           "minOSVersion": "17.0"
         }
       ],
