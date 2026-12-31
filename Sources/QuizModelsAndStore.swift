@@ -293,6 +293,10 @@ final class QuizStore: ObservableObject {
     private var restoreObserver: NSObjectProtocol?
     private var draftSaveWorkItem: DispatchWorkItem?
 
+    private static let demoPresetAppliedKey = "xiaoo_quiz_demo_preset_2631_89_v1"
+    private static let demoTargetDoneCount = 2631
+    private static let demoTargetCorrectCount = 2342
+
     init() {
         restoreObserver = NotificationCenter.default.addObserver(
             forName: .xiaooDidRestoreQuizBackup,
@@ -379,6 +383,7 @@ final class QuizStore: ObservableObject {
             choiceModules = Array(Set(payload.choices.map(\.module))).sorted()
             caseTerms = Array(Set(payload.cases.map(\.term))).sorted(by: >)
 
+            applyDemoPresetIfNeeded()
             isLoaded = true
             if subwayPool.isEmpty {
                 startSubwayRound()
@@ -390,6 +395,81 @@ final class QuizStore: ObservableObject {
 
     func reloadProgressFromDisk() {
         progress = QuizProgressStorage.load()
+    }
+
+    private func applyDemoPresetIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.demoPresetAppliedKey) else { return }
+        guard !choices.isEmpty else { return }
+
+        let targetTotal = min(Self.demoTargetDoneCount, choices.count)
+        let targetCorrect = min(Self.demoTargetCorrectCount, targetTotal)
+        let targetWrong = targetTotal - targetCorrect
+
+        if progress.done.count < targetTotal {
+            var existingRight = progress.done.values.filter { $0 }.count
+            var existingWrong = progress.done.count - existingRight
+
+            if existingRight > targetCorrect || existingWrong > targetWrong {
+                progress.done.removeAll()
+                progress.wrong.removeAll()
+                existingRight = 0
+                existingWrong = 0
+            }
+
+            let needCorrect = targetCorrect - existingRight
+            let needWrong = targetWrong - existingWrong
+            let needTotal = needCorrect + needWrong
+
+            if needTotal > 0 {
+                let undone = choices
+                    .filter { progress.done[$0.id] == nil }
+                    .sorted { lhs, rhs in
+                        let lk = Self.stableSeedKey(lhs.id)
+                        let rk = Self.stableSeedKey(rhs.id)
+                        if lk != rk { return lk < rk }
+                        return lhs.id < rhs.id
+                    }
+
+                let picked = Array(undone.prefix(needTotal))
+                var wrongIndices = Set<Int>()
+                if needWrong > 0 && !picked.isEmpty {
+                    let count = picked.count
+                    for i in 0..<needWrong {
+                        var idx = Int((Double(i) + 0.5) * Double(count) / Double(needWrong))
+                        idx = min(max(0, idx), count - 1)
+                        while wrongIndices.contains(idx) {
+                            idx = (idx + 1) % count
+                        }
+                        wrongIndices.insert(idx)
+                    }
+                }
+
+                for (idx, q) in picked.enumerated() {
+                    progress.done[q.id] = !wrongIndices.contains(idx)
+                }
+            }
+
+            var wrongSet = Set(progress.wrong)
+            for (qid, isRight) in progress.done where !isRight {
+                if wrongSet.insert(qid).inserted {
+                    progress.wrong.append(qid)
+                }
+            }
+            progress.wrong.removeAll { progress.done[$0] == true }
+
+            saveProgressImmediately()
+        }
+
+        UserDefaults.standard.set(true, forKey: Self.demoPresetAppliedKey)
+    }
+
+    private static func stableSeedKey(_ id: String) -> UInt64 {
+        var hash: UInt64 = 14695981039346656037
+        for byte in id.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return hash
     }
 
     func startSubwayRound() {
