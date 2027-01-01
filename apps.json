@@ -142,6 +142,16 @@
       "category": "photo-video",
       "versions": [
         {
+          "version": "1.0.8",
+          "buildVersion": "8",
+          "date": "2027-01-01T07:41:46Z",
+          "localizedDescription": "XiaoO 相册: 自动探测局域网与公网无缝回退、秒级退出登录、同步按钮置顶、18列缩放与日期吸顶修复",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/photo-build-8/XiaoOPhoto.ipa",
+          "size": 1198207,
+          "sha256": "bfe1d01a0a9d642a7d74baf4a485f022d90a97006db61275f0468b5bfdfa4fcb",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.7",
           "buildVersion": "7",
           "date": "2026-12-29T13:22:42Z",
