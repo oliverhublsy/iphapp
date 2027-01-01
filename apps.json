@@ -18,6 +18,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.60",
+          "buildVersion": "60",
+          "date": "2027-01-01T07:40:58Z",
+          "localizedDescription": "XiaoO 相册: 自动探测局域网与公网无缝回退、秒级退出登录、同步按钮置顶、18列缩放与日期吸顶修复",
+          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-60/HelloiPhone.ipa",
+          "size": 3954806,
+          "sha256": "fd53bab78a2d41b6939ccd04765d9ff1af7139d3b5aa25b43f07889132a8181c",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.59",
           "buildVersion": "59",
           "date": "2026-12-31T02:27:23Z",
@@ -105,16 +115,6 @@
           "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-50/HelloiPhone.ipa",
           "size": 2310915,
           "sha256": "351ec4046192888ba30a62f0a1076806938f16f55c586231172168913d9d6728",
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.48",
-          "buildVersion": "48",
-          "date": "2026-12-24T02:09:12Z",
-          "localizedDescription": "个人云刷新和设置按钮独立高亮回弹，刷新箭头顺时针旋转一圈",
-          "downloadURL": "https://github.com/oliverhublsy/iphapp/releases/download/build-48/HelloiPhone.ipa",
-          "size": 2309829,
-          "sha256": "1b925491f6065d278601a84451b8a0e71b665beb4570c80594e7a01a0743745e",
           "minOSVersion": "17.0"
         }
       ],
