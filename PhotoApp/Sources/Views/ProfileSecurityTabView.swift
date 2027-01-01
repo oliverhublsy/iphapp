@@ -83,8 +83,36 @@ struct ProfileSecurityTabView: View {
 
                                 HStack(spacing: 8) {
                                     routeBtn("公网域名", url: PhotoAPIClient.publicDomainURL)
-                                    routeBtn("局域网 IP", url: PhotoAPIClient.lanDefaultURL)
+                                    Button {
+                                        Task {
+                                            let (_, msg) = await client.detectAndApplyLAN()
+                                            toast = (msg, false)
+                                            await client.refreshProfile()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if client.isProbingLAN {
+                                                ProgressView()
+                                                    .scaleEffect(0.6)
+                                                    .tint(PhotoPalette.accentBlue)
+                                            }
+                                            Text(client.isProbingLAN ? "探测中..." : "自动探测局域网")
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(PhotoPalette.accentBlue)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.white.opacity(0.08))
+                                        .clipShape(Capsule())
+                                    }
+                                    .disabled(client.isProbingLAN)
                                     routeBtn("mDNS", url: PhotoAPIClient.mdnsDefaultURL)
+                                }
+
+                                if let st = client.storageSummary, !st.ip.isEmpty {
+                                    Text("当前香橙派内网：http://\(st.ip):\(st.port)（局域网不通时自动回退公网域名）")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(PhotoPalette.labelGray)
                                 }
                             }
 
@@ -104,7 +132,7 @@ struct ProfileSecurityTabView: View {
                                 }
 
                                 Button {
-                                    Task { await client.logout() }
+                                    client.logout()
                                 } label: {
                                     Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                                         .font(.caption.weight(.bold))

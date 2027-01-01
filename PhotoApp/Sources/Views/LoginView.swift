@@ -5,6 +5,7 @@ struct LoginView: View {
     @State private var username = "admin"
     @State private var password = ""
     @State private var errorMsg: String?
+    @State private var probeNote: String?
 
     var body: some View {
         ZStack {
@@ -54,8 +55,36 @@ struct LoginView: View {
 
                         HStack(spacing: 8) {
                             quickURLChip("公网域名", PhotoAPIClient.publicDomainURL)
-                            quickURLChip("局域网 IP", PhotoAPIClient.lanDefaultURL)
+                            Button {
+                                Task {
+                                    probeNote = nil
+                                    let (_, msg) = await client.detectAndApplyLAN()
+                                    probeNote = msg
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if client.isProbingLAN {
+                                        ProgressView()
+                                            .scaleEffect(0.65)
+                                            .tint(PhotoPalette.accentBlue)
+                                    }
+                                    Text(client.isProbingLAN ? "探测中..." : "自动探测局域网")
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PhotoPalette.accentBlue)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.08))
+                                .clipShape(Capsule())
+                            }
+                            .disabled(client.isProbingLAN)
                             quickURLChip("mDNS", PhotoAPIClient.mdnsDefaultURL)
+                        }
+
+                        if let probeNote {
+                            Text(probeNote)
+                                .font(.caption2)
+                                .foregroundStyle(PhotoPalette.cyan)
                         }
 
                         Text("成员账号")

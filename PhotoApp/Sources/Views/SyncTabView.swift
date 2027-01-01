@@ -19,12 +19,6 @@ struct SyncTabView: View {
                         // 顶部状态卡
                         headerStatusCard
 
-                        // 默认上传可见性与含视频开关
-                        uploadPreferencesCard
-
-                        // 可选择手机相册勾选列表
-                        selectiveAlbumsCard
-
                         // 同步进度（队列进度 + 当前文件分片字节与速率）
                         if syncManager.isSyncing && syncManager.progressTotal > 0 {
                             VStack(alignment: .leading, spacing: 7) {
@@ -79,7 +73,7 @@ struct SyncTabView: View {
                             .liquidGlassCard(cornerRadius: 18)
                         }
 
-                        // 操作按钮组
+                        // 操作按钮组（置于手机相册列表上方，无需滑到底部）
                         HStack(spacing: 10) {
                             Button {
                                 Task { await syncManager.scanSelectedAlbums(client: client) }
@@ -163,6 +157,12 @@ struct SyncTabView: View {
                             }
                             .disabled(syncManager.isSyncing || syncManager.isCleaning)
                         }
+
+                        // 默认上传可见性与含视频开关
+                        uploadPreferencesCard
+
+                        // 可选择手机相册勾选列表
+                        selectiveAlbumsCard
 
                         Color.clear.frame(height: 82)
                     }

@@ -202,10 +202,10 @@ final class PhotoAPIClient: ObservableObject {
     static let shared = PhotoAPIClient()
 
     static let publicDomainURL = "https://nas.op0527.asia"
-    static let lanDefaultURL = "http://192.168.0.2:8090"
     static let mdnsDefaultURL = "http://orangepizero3.local:8090"
 
     private static let urlKey = "xiaoo_photo_server_url_v1"
+    private static let lastLanURLKey = "xiaoo_photo_last_lan_url_v1"
     private static let tokenKey = "xiaoo_photo_token_v1"
     private static let userKey = "xiaoo_photo_user_v1"
 
@@ -232,12 +232,31 @@ final class PhotoAPIClient: ObservableObject {
     }
     @Published var isAuthenticated: Bool
     @Published var isBusy: Bool = false
+    @Published var isProbingLAN: Bool = false
     @Published var policy: ServerPolicy = .readOnlyDefault
-    @Published var storageSummary: StorageSummary?
+    @Published var storageSummary: StorageSummary? {
+        didSet {
+            if let st = storageSummary, !st.ip.isEmpty, Self.isPrivateHost(st.ip) {
+                lastKnownLanURL = "http://\(st.ip):\(st.port)"
+            }
+        }
+    }
     @Published var activeTransferRoute: String = ""
     @Published var lastError: String?
 
+    private var lastKnownLanURL: String? {
+        get { UserDefaults.standard.string(forKey: Self.lastLanURLKey) }
+        set {
+            if let newValue, !newValue.isEmpty {
+                UserDefaults.standard.set(newValue, forKey: Self.lastLanURLKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.lastLanURLKey)
+            }
+        }
+    }
+
     private let session: URLSession
+    private let lanSession: URLSession
     private let transferSession: URLSession
     private let probeSession: URLSession
     private var cachedFastBaseURL: String?
@@ -260,6 +279,12 @@ final class PhotoAPIClient: ObservableObject {
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 600
         self.session = URLSession(configuration: cfg)
+
+        let lanCfg = URLSessionConfiguration.default
+        lanCfg.timeoutIntervalForRequest = 4.5
+        lanCfg.timeoutIntervalForResource = 15
+        lanCfg.waitsForConnectivity = false
+        self.lanSession = URLSession(configuration: lanCfg)
 
         let transferCfg = URLSessionConfiguration.default
         transferCfg.timeoutIntervalForRequest = 180
@@ -295,30 +320,32 @@ final class PhotoAPIClient: ObservableObject {
             || h.hasSuffix(".local") || h == "localhost" || h == "127.0.0.1"
     }
 
-    func resolveFastBaseURL(forceRefresh: Bool = false) async -> String {
-        let configured = normalizedBaseURL
-        if let host = URL(string: configured)?.host, Self.isPrivateHost(host) {
-            activeTransferRoute = "局域网直连"
-            return configured
-        }
-        if !forceRefresh,
-           let cached = cachedFastBaseURL,
-           Date().timeIntervalSince(cachedFastCheckedAt) < 60 {
-            let isLAN = URL(string: cached)?.host.map(Self.isPrivateHost) ?? false
-            activeTransferRoute = isLAN ? "局域网直连" : "公网域名"
-            return cached
-        }
-
+    private func collectLANCandidates(includeConfigured: Bool = true) -> [String] {
         var candidates: [String] = []
-        if let st = storageSummary, Self.isPrivateHost(st.ip) {
-            candidates.append("http://\(st.ip):\(st.port)")
+        func appendUnique(_ url: String?) {
+            guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                  !raw.isEmpty,
+                  let host = URL(string: raw)?.host,
+                  Self.isPrivateHost(host),
+                  !candidates.contains(raw) else { return }
+            candidates.append(raw)
         }
-        if !candidates.contains(Self.lanDefaultURL) {
-            candidates.append(Self.lanDefaultURL)
+        if includeConfigured {
+            appendUnique(normalizedBaseURL)
         }
-        // 并发探测所有局域网候选地址，避免同 Wi-Fi 下误走公网跨境隧道
+        if let st = storageSummary, !st.ip.isEmpty {
+            appendUnique("http://\(st.ip):\(st.port)")
+        }
+        appendUnique(Self.mdnsDefaultURL)
+        appendUnique(lastKnownLanURL)
+        return candidates
+    }
+
+    private func probeLANCandidates(_ candidates: [String]) async -> String? {
+        guard !candidates.isEmpty else { return nil }
         let probeSess = self.probeSession
-        let foundLAN: String? = await withTaskGroup(of: String?.self) { group in
+        return await withTaskGroup(of: String?.self) { group in
             for cand in candidates {
                 group.addTask {
                     guard let healthURL = URL(string: "\(cand)/api/v1/health") else { return nil }
@@ -342,16 +369,77 @@ final class PhotoAPIClient: ObservableObject {
             }
             return nil
         }
-        if let hit = foundLAN {
+    }
+
+    /// 主动探测当前 Wi-Fi 下的香橙派（先尝试从公网拉取实时内网 IP，再并发探测 mDNS 与缓存 IP）
+    func detectAndApplyLAN() async -> (foundURL: String?, message: String) {
+        isProbingLAN = true
+        defer { isProbingLAN = false }
+
+        var candidates = collectLANCandidates(includeConfigured: false)
+
+        if isAuthenticated && storageSummary == nil {
+            if let meURL = URL(string: "\(Self.publicDomainURL)/api/v2/auth/me") {
+                var req = URLRequest(url: meURL)
+                req.timeoutInterval = 4.0
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                if let (data, resp) = try? await probeSession.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   let decoded = try? JSONDecoder().decode(AuthMeResponse.self, from: data),
+                   let st = decoded.storage {
+                    self.storageSummary = st
+                    if !st.ip.isEmpty && Self.isPrivateHost(st.ip) {
+                        let live = "http://\(st.ip):\(st.port)"
+                        candidates.removeAll { $0 == live }
+                        candidates.insert(live, at: 0)
+                    }
+                }
+            }
+        }
+
+        if let hit = await probeLANCandidates(candidates) {
+            lastKnownLanURL = hit
+            serverURL = hit
+            cachedFastBaseURL = hit
+            cachedFastCheckedAt = Date()
+            activeTransferRoute = "局域网直连"
+            return (hit, "已发现并切换至局域网直连：\(hit)")
+        }
+
+        serverURL = Self.publicDomainURL
+        cachedFastBaseURL = Self.publicDomainURL
+        cachedFastCheckedAt = Date()
+        activeTransferRoute = "公网域名"
+        return (nil, "当前 Wi-Fi 未探测到香橙派，已自动切回公网域名")
+    }
+
+    func resolveFastBaseURL(forceRefresh: Bool = false) async -> String {
+        let configured = normalizedBaseURL
+        let configuredIsLAN = URL(string: configured)?.host.map(Self.isPrivateHost) ?? false
+        let fallbackBase = configuredIsLAN ? Self.publicDomainURL : configured
+
+        if !forceRefresh,
+           let cached = cachedFastBaseURL,
+           Date().timeIntervalSince(cachedFastCheckedAt) < 60 {
+            let isLAN = URL(string: cached)?.host.map(Self.isPrivateHost) ?? false
+            activeTransferRoute = isLAN ? "局域网直连" : "公网域名"
+            return cached
+        }
+
+        let candidates = collectLANCandidates(includeConfigured: true)
+        if let hit = await probeLANCandidates(candidates) {
+            lastKnownLanURL = hit
             cachedFastBaseURL = hit
             cachedFastCheckedAt = Date()
             activeTransferRoute = "局域网直连"
             return hit
         }
-        cachedFastBaseURL = configured
+
+        cachedFastBaseURL = fallbackBase
         cachedFastCheckedAt = Date()
         activeTransferRoute = "公网域名"
-        return configured
+        return fallbackBase
     }
 
     private func encodeQuery(_ value: String) -> String {
@@ -366,14 +454,32 @@ final class PhotoAPIClient: ObservableObject {
         return URL(string: "\(base)\(pathAndQuery)\(sep)token=\(encodeQuery(token))")
     }
 
-    private func send(
+    func publicTokenizedURL(_ pathAndQuery: String) -> URL? {
+        tokenizedURL(pathAndQuery, baseURLOverride: Self.publicDomainURL)
+    }
+
+    private func isNetworkFailure(_ error: Error) -> Bool {
+        guard let urlErr = error as? URLError else { return false }
+        switch urlErr.code {
+        case .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+             .networkConnectionLost, .notConnectedToInternet, .cannotLoadFromNetwork,
+             .secureConnectionFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func executeHTTP(
+        baseURL: String,
         method: String,
         path: String,
         body: Data? = nil,
         contentType: String? = nil,
-        requireAuth: Bool = true
+        requireAuth: Bool = true,
+        useSession: URLSession
     ) async throws -> Data {
-        guard let url = URL(string: "\(normalizedBaseURL)\(path)") else {
+        guard let url = URL(string: "\(baseURL)\(path)") else {
             throw PhotoAPIError.invalidURL
         }
         var req = URLRequest(url: url)
@@ -386,7 +492,7 @@ final class PhotoAPIClient: ObservableObject {
         }
         req.httpBody = body
 
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await useSession.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw PhotoAPIError.invalidResponse
         }
@@ -405,6 +511,95 @@ final class PhotoAPIClient: ObservableObject {
             throw PhotoAPIError.serverError(parseError(data) ?? "服务器返回状态码 \(http.statusCode)")
         }
         return data
+    }
+
+    private func send(
+        method: String,
+        path: String,
+        body: Data? = nil,
+        contentType: String? = nil,
+        requireAuth: Bool = true
+    ) async throws -> Data {
+        let configured = normalizedBaseURL
+        let configuredIsLAN = URL(string: configured)?.host.map(Self.isPrivateHost) ?? false
+
+        if configuredIsLAN {
+            if cachedFastBaseURL == Self.publicDomainURL,
+               Date().timeIntervalSince(cachedFastCheckedAt) < 30 {
+                return try await executeHTTP(
+                    baseURL: Self.publicDomainURL,
+                    method: method,
+                    path: path,
+                    body: body,
+                    contentType: contentType,
+                    requireAuth: requireAuth,
+                    useSession: session
+                )
+            }
+            do {
+                let data = try await executeHTTP(
+                    baseURL: configured,
+                    method: method,
+                    path: path,
+                    body: body,
+                    contentType: contentType,
+                    requireAuth: requireAuth,
+                    useSession: lanSession
+                )
+                cachedFastBaseURL = configured
+                cachedFastCheckedAt = Date()
+                activeTransferRoute = "局域网直连"
+                lastKnownLanURL = configured
+                return data
+            } catch {
+                guard isNetworkFailure(error) else { throw error }
+                let data = try await executeHTTP(
+                    baseURL: Self.publicDomainURL,
+                    method: method,
+                    path: path,
+                    body: body,
+                    contentType: contentType,
+                    requireAuth: requireAuth,
+                    useSession: session
+                )
+                cachedFastBaseURL = Self.publicDomainURL
+                cachedFastCheckedAt = Date()
+                activeTransferRoute = "公网域名"
+                return data
+            }
+        }
+
+        if let fast = cachedFastBaseURL,
+           fast != configured,
+           URL(string: fast)?.host.map(Self.isPrivateHost) == true,
+           Date().timeIntervalSince(cachedFastCheckedAt) < 60 {
+            do {
+                return try await executeHTTP(
+                    baseURL: fast,
+                    method: method,
+                    path: path,
+                    body: body,
+                    contentType: contentType,
+                    requireAuth: requireAuth,
+                    useSession: lanSession
+                )
+            } catch {
+                guard isNetworkFailure(error) else { throw error }
+                cachedFastBaseURL = configured
+                cachedFastCheckedAt = Date()
+                activeTransferRoute = "公网域名"
+            }
+        }
+
+        return try await executeHTTP(
+            baseURL: configured,
+            method: method,
+            path: path,
+            body: body,
+            contentType: contentType,
+            requireAuth: requireAuth,
+            useSession: session
+        )
     }
 
     private func parseError(_ data: Data) -> String? {
@@ -439,14 +634,47 @@ final class PhotoAPIClient: ObservableObject {
         Task { await refreshProfile() }
     }
 
-    func logout() async {
-        if !token.isEmpty {
-            _ = try? await send(method: "POST", path: "/api/v2/auth/logout")
-        }
+    /// 立即退出登录（0ms 清空本地状态并切回登录页，后台静默吊销 Token）
+    func logout() {
+        let oldToken = token
+        let primaryBase = cachedFastBaseURL ?? normalizedBaseURL
+        let fallbackBase = Self.publicDomainURL
+
         PhotoThumbLoader.shared.clearMemory()
         token = ""
         currentUser = nil
         storageSummary = nil
+        activeTransferRoute = ""
+        lastError = nil
+        invalidateRouteCache()
+
+        guard !oldToken.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 4.0
+            cfg.timeoutIntervalForResource = 6.0
+            cfg.waitsForConnectivity = false
+            let revokeSession = URLSession(configuration: cfg)
+            defer { revokeSession.finishTasksAndInvalidate() }
+
+            var targets: [String] = []
+            if !primaryBase.isEmpty { targets.append(primaryBase) }
+            if fallbackBase != primaryBase { targets.append(fallbackBase) }
+
+            for base in targets {
+                guard let url = URL(string: "\(base)/api/v2/auth/logout") else { continue }
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("Bearer \(oldToken)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = Data("{}".utf8)
+                if let (_, resp) = try? await revokeSession.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode) {
+                    break
+                }
+            }
+        }
     }
 
     func refreshProfile() async {
@@ -1025,7 +1253,7 @@ final class PhotoAPIClient: ObservableObject {
     }
 }
 
-// MARK: - 高速双层缩略图缓存（支撑 9 列极密网格丝滑滑动）
+// MARK: - 高速双层缩略图缓存（支撑 18 列极密网格丝滑滑动 + 公网兜底）
 final class PhotoThumbLoader {
     static let shared = PhotoThumbLoader()
 
@@ -1034,15 +1262,15 @@ final class PhotoThumbLoader {
     private let session: URLSession
 
     private init() {
-        memory.countLimit = 900
-        memory.totalCostLimit = 96 * 1024 * 1024
+        memory.countLimit = 2400
+        memory.totalCostLimit = 140 * 1024 * 1024
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         diskDir = caches.appendingPathComponent("XiaoOPhotoThumbs", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
 
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.timeoutIntervalForRequest = 8
+        cfg.httpMaximumConnectionsPerHost = 8
         session = URLSession(configuration: cfg)
     }
 
@@ -1055,7 +1283,21 @@ final class PhotoThumbLoader {
         return memory.object(forKey: key)
     }
 
-    func loadImage(url: URL, photoId: Int, micro: Bool) async -> UIImage? {
+    private func fetchDecodedImage(from url: URL, micro: Bool) async -> (UIImage, Data)? {
+        do {
+            let (data, resp) = try await session.data(from: url)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let rawImg = UIImage(data: data) else {
+                return nil
+            }
+            let img = micro ? (rawImg.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? rawImg) : rawImg
+            return (img, data)
+        } catch {
+            return nil
+        }
+    }
+
+    func loadImage(url: URL, fallbackURL: URL? = nil, photoId: Int, micro: Bool) async -> UIImage? {
         let keyStr = "\(photoId)_\(micro ? "m" : "g")"
         let key = keyStr as NSString
         if let hit = memory.object(forKey: key) {
@@ -1064,22 +1306,19 @@ final class PhotoThumbLoader {
 
         let fileURL = diskDir.appendingPathComponent("\(keyStr).jpg")
         if let diskData = try? Data(contentsOf: fileURL),
-           let img = UIImage(data: diskData) {
+           let rawImg = UIImage(data: diskData) {
+            let img = micro ? (rawImg.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? rawImg) : rawImg
             memory.setObject(img, forKey: key, cost: diskData.count)
             return img
         }
 
-        do {
-            let (data, resp) = try await session.data(from: url)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let img = UIImage(data: data) else {
-                return nil
-            }
-            memory.setObject(img, forKey: key, cost: data.count)
-            try? data.write(to: fileURL, options: .atomic)
-            return img
-        } catch {
-            return nil
+        var loaded = await fetchDecodedImage(from: url, micro: micro)
+        if loaded == nil, let fb = fallbackURL, fb != url {
+            loaded = await fetchDecodedImage(from: fb, micro: micro)
         }
+        guard let (img, data) = loaded else { return nil }
+        memory.setObject(img, forKey: key, cost: data.count)
+        try? data.write(to: fileURL, options: .atomic)
+        return img
     }
 }

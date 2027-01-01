@@ -2,6 +2,13 @@ import LocalAuthentication
 import SwiftUI
 import UIKit
 
+private struct GalleryTopBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 76
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct GalleryTabView: View {
     @ObservedObject var client: PhotoAPIClient
     @AppStorage("xiaoo_photo_private_faceid_v1") private var privateLockEnabled: Bool = true
@@ -19,6 +26,7 @@ struct GalleryTabView: View {
     @State private var lockError: String?
     @State private var storageWarning: String?
     @State private var selectedPhoto: RemotePhotoItem?
+    @State private var topBarHeight: CGFloat = 76
 
     private var availableScopes: [GalleryScope] {
         client.isSuperAdmin
@@ -43,23 +51,14 @@ struct GalleryTabView: View {
                     onSelectPhoto: { photo in selectedPhoto = photo },
                     onLoadMore: { Task { await loadMoreIfNeeded() } },
                     onRefresh: { Task { await reload(reset: true) } },
-                    topInset: 146,
-                    bottomInset: 102
+                    topInset: topBarHeight,
+                    bottomInset: 64
                 )
                 .ignoresSafeArea()
             }
 
-            // 顶部渐变暗角 + 悬浮液态玻璃控制栏
-            LinearGradient(
-                colors: [Color.black.opacity(0.90), Color.black.opacity(0.60), Color.clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 158)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-
-            VStack(spacing: 8) {
+            // 顶部紧凑深色底栏 + 悬浮液态玻璃控制栏（紧贴日期吸顶头，杜绝图片露缝）
+            VStack(spacing: 6) {
                 // 第一行：标题 + 范围分段液态玻璃胶囊
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
@@ -159,7 +158,27 @@ struct GalleryTabView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 8)
+            .padding(.top, 4)
+            .padding(.bottom, 4)
+            .background {
+                Color.black.opacity(0.88)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(key: GalleryTopBarHeightKey.self, value: geo.size.height)
+                }
+            }
+            .onPreferenceChange(GalleryTopBarHeightKey.self) { newHeight in
+                if abs(newHeight - topBarHeight) > 0.5 && newHeight > 20 {
+                    topBarHeight = newHeight
+                }
+            }
+        }
+        .onChange(of: density) { _, newDensity in
+            if newDensity.columns >= 13 && photos.count < totalFiltered && photos.count < 900 {
+                Task { await loadMoreIfNeeded() }
+            }
         }
         .task {
             await loadMembers()
@@ -329,7 +348,7 @@ struct GalleryTabView: View {
                 ownerId: ownerArg,
                 allPrivate: allPriv,
                 page: page,
-                limit: 120
+                limit: 300
             )
             storageWarning = resp.storage_warning
             if reset {

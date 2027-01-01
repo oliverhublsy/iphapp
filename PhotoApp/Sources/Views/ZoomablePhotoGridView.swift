@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 
 /// 基于 UIKit UICollectionView 的高性能仿 iOS 相册网格：
-/// - 原生 UIPinchGestureRecognizer 双指捏合在 9 / 7 / 5 / 3 列间丝滑缩放
-/// - 自动按「年」或「年-月」分组吸顶
-/// - 9/7 列自动切换 160px 微缩略图，上万张照片流畅不卡顿
+/// - 原生 UIPinchGestureRecognizer 双指捏合在 18 / 13 / 9 / 7 / 5 / 3 列间丝滑缩放
+/// - 自动按「年」或「年-月」分组，日期头精准紧贴顶部悬浮控制栏吸顶
+/// - 7 列及以上自动切换紧凑微缩略图，上万张照片流畅不卡顿
 struct ZoomablePhotoGridView: UIViewControllerRepresentable {
     let photos: [RemotePhotoItem]
     @Binding var density: GridDensity
@@ -12,8 +12,8 @@ struct ZoomablePhotoGridView: UIViewControllerRepresentable {
     let onSelectPhoto: (RemotePhotoItem) -> Void
     let onLoadMore: () -> Void
     let onRefresh: () -> Void
-    var topInset: CGFloat = 152
-    var bottomInset: CGFloat = 108
+    var topInset: CGFloat = 76
+    var bottomInset: CGFloat = 64
 
     func makeUIViewController(context: Context) -> ZoomablePhotoGridViewController {
         let vc = ZoomablePhotoGridViewController()
@@ -64,8 +64,9 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
     private var lastLastID = -1
     private var pinchAccumulatedScale: CGFloat = 1.0
     private var lastPinchTriggerTime: TimeInterval = 0
-    private var currentTopInset: CGFloat = 152
-    private var currentBottomInset: CGFloat = 108
+    private var currentTopInset: CGFloat = 76
+    private var currentBottomInset: CGFloat = 64
+    private var hasAppliedInitialOffset = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -79,11 +80,10 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .black
+        collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.alwaysBounceVertical = true
         collectionView.showsVerticalScrollIndicator = true
         collectionView.indicatorStyle = .white
-        collectionView.contentInset = UIEdgeInsets(top: currentTopInset, left: 0, bottom: currentBottomInset, right: 0)
-        collectionView.scrollIndicatorInsets = UIEdgeInsets(top: currentTopInset, left: 0, bottom: currentBottomInset, right: 0)
         collectionView.dataSource = self
         collectionView.delegate = self
 
@@ -103,16 +103,41 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
         collectionView.addGestureRecognizer(pinch)
 
         view.addSubview(collectionView)
+        applyEffectiveInsets()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        applyEffectiveInsets()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyEffectiveInsets()
+    }
+
+    private func applyEffectiveInsets() {
+        guard isViewLoaded else { return }
+        let effTop = view.safeAreaInsets.top + currentTopInset
+        let effBottom = view.safeAreaInsets.bottom + currentBottomInset
+        let target = UIEdgeInsets(top: effTop, left: 0, bottom: effBottom, right: 0)
+        let changed = collectionView.contentInset != target
+        if changed {
+            collectionView.contentInset = target
+            collectionView.scrollIndicatorInsets = target
+        }
+        if !hasAppliedInitialOffset && effTop > 0 {
+            hasAppliedInitialOffset = true
+            collectionView.contentOffset = CGPoint(x: 0, y: -effTop)
+        }
     }
 
     func updateContentInsets(top: CGFloat, bottom: CGFloat) {
+        let changed = abs(currentTopInset - top) > 0.5 || abs(currentBottomInset - bottom) > 0.5
         currentTopInset = top
         currentBottomInset = bottom
-        guard isViewLoaded else { return }
-        let target = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
-        if collectionView.contentInset != target {
-            collectionView.contentInset = target
-            collectionView.scrollIndicatorInsets = target
+        if changed {
+            applyEffectiveInsets()
         }
     }
 
@@ -124,12 +149,14 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
             || photos.map(\.visibility) != allPhotos.map(\.visibility)
 
         guard densityChanged || dataChanged || sections.isEmpty else { return }
+        let oldSectionKeys = sections.map(\.key)
         allPhotos = photos
         currentDensity = density
         lastPhotoCount = photos.count
         lastFirstID = firstID
         lastLastID = lastID
         rebuildSections()
+        let sectionsUnchanged = (oldSectionKeys == sections.map(\.key))
 
         guard isViewLoaded else { return }
         if refreshControl.isRefreshing && dataChanged {
@@ -141,7 +168,7 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
             flow.minimumLineSpacing = currentDensity.spacing
         }
 
-        if animated && densityChanged && !dataChanged {
+        if animated && densityChanged && !dataChanged && sectionsUnchanged {
             UIView.animate(
                 withDuration: 0.28,
                 delay: 0,
@@ -152,7 +179,8 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
                 self.collectionView.collectionViewLayout.invalidateLayout()
                 self.collectionView.layoutIfNeeded()
                 for cell in self.collectionView.visibleCells {
-                    if let pCell = cell as? PhotoGridCell, let ip = self.collectionView.indexPath(for: cell) {
+                    if let pCell = cell as? PhotoGridCell, let ip = self.collectionView.indexPath(for: cell),
+                       ip.section < self.sections.count, ip.item < self.sections[ip.section].items.count {
                         let item = self.sections[ip.section].items[ip.item]
                         pCell.updateBadges(for: item, density: self.currentDensity)
                     }
@@ -269,7 +297,7 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
     ) -> CGSize {
         let cols = CGFloat(currentDensity.columns)
         let sp = currentDensity.spacing
-        let sideInset: CGFloat = currentDensity.columns >= 7 ? 1 : 3
+        let sideInset: CGFloat = currentDensity.columns >= 13 ? 0 : (currentDensity.columns >= 7 ? 1 : 3)
         let available = max(1, collectionView.bounds.width - sideInset * 2 - sp * (cols - 1))
         let side = floor(available / cols)
         return CGSize(width: side, height: side)
@@ -280,8 +308,8 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
         layout collectionViewLayout: UICollectionViewLayout,
         insetForSectionAt section: Int
     ) -> UIEdgeInsets {
-        let sideInset: CGFloat = currentDensity.columns >= 7 ? 1 : 3
-        return UIEdgeInsets(top: 2, left: sideInset, bottom: currentDensity.columns >= 7 ? 8 : 14, right: sideInset)
+        let sideInset: CGFloat = currentDensity.columns >= 13 ? 0 : (currentDensity.columns >= 7 ? 1 : 3)
+        return UIEdgeInsets(top: 1, left: sideInset, bottom: currentDensity.columns >= 7 ? 6 : 12, right: sideInset)
     }
 
     func collectionView(
@@ -289,7 +317,7 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
         layout collectionViewLayout: UICollectionViewLayout,
         referenceSizeForHeaderInSection section: Int
     ) -> CGSize {
-        CGSize(width: collectionView.bounds.width, height: 34)
+        CGSize(width: collectionView.bounds.width, height: 28)
     }
 
     // MARK: - Delegate
@@ -305,7 +333,8 @@ final class ZoomablePhotoGridViewController: UIViewController, UICollectionViewD
         forItemAt indexPath: IndexPath
     ) {
         let secIdx = indexPath.section
-        if secIdx == sections.count - 1 && indexPath.item >= max(0, sections[secIdx].items.count - 18) {
+        let prefetchThreshold = max(36, currentDensity.columns * 6)
+        if secIdx == sections.count - 1 && indexPath.item >= max(0, sections[secIdx].items.count - prefetchThreshold) {
             onLoadMore?()
         }
     }
@@ -316,26 +345,35 @@ private final class PhotoSectionHeaderView: UICollectionReusableView {
     static let reuseID = "PhotoSectionHeaderView"
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
+    private let hairline = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.black.withAlphaComponent(0.76)
+        backgroundColor = UIColor.black.withAlphaComponent(0.88)
 
         titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 15, weight: .bold)
+        titleLabel.font = .systemFont(ofSize: 14, weight: .bold)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        countLabel.textColor = UIColor(red: 0.54, green: 0.56, blue: 0.62, alpha: 1.0)
+        countLabel.textColor = UIColor(red: 0.56, green: 0.58, blue: 0.64, alpha: 1.0)
         countLabel.font = .systemFont(ofSize: 11, weight: .semibold)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        hairline.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+
         addSubview(titleLabel)
         addSubview(countLabel)
+        addSubview(hairline)
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hairline.heightAnchor.constraint(equalToConstant: 0.5)
         ])
     }
 
@@ -343,7 +381,7 @@ private final class PhotoSectionHeaderView: UICollectionReusableView {
 
     func configure(title: String, count: Int, dense: Bool) {
         titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: dense ? 16 : 15, weight: .bold)
+        titleLabel.font = .systemFont(ofSize: dense ? 14 : 13.5, weight: .bold)
         countLabel.text = dense ? "\(count) 项 · 捏合缩放" : "\(count) 项 · 只读归档"
     }
 }
@@ -458,12 +496,12 @@ private final class PhotoGridCell: UICollectionViewCell {
 
     func updateBadges(for item: RemotePhotoItem, density: GridDensity) {
         let cols = density.columns
-        contentView.layer.cornerRadius = cols >= 7 ? 1 : (cols == 5 ? 2.5 : 4)
+        contentView.layer.cornerRadius = cols >= 13 ? 0 : (cols >= 7 ? 1 : (cols == 5 ? 2.5 : 4))
         privateBadge.isHidden = !(item.isPrivate && cols <= 5)
         if item.isPrivate && cols <= 5 {
             privateBadge.text = cols == 3 ? " 私密·\(String(item.owner_name.prefix(2))) " : " 密 "
         }
-        privateDot.isHidden = !(item.isPrivate && cols >= 7)
+        privateDot.isHidden = !(item.isPrivate && cols >= 7 && cols < 13)
         liveBadge.isHidden = !(item.isLivePhoto && !item.isPrivate && cols <= 3)
         durationBadge.isHidden = !(item.isVideo && cols <= 5)
         if item.isVideo {
@@ -489,9 +527,15 @@ private final class PhotoGridCell: UICollectionViewCell {
 
         let path = micro ? "/api/v2/photos/\(item.id)/thumb?size=micro" : "/api/v2/photos/\(item.id)/thumb"
         guard let url = client.tokenizedURL(path) else { return }
+        let fallbackURL = client.publicTokenizedURL(path)
         let targetID = item.id
         loadTask = Task { [weak self] in
-            let img = await PhotoThumbLoader.shared.loadImage(url: url, photoId: targetID, micro: micro)
+            let img = await PhotoThumbLoader.shared.loadImage(
+                url: url,
+                fallbackURL: fallbackURL,
+                photoId: targetID,
+                micro: micro
+            )
             await MainActor.run {
                 guard let self, self.currentPhotoID == targetID, !Task.isCancelled else { return }
                 self.imageView.image = img

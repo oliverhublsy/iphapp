@@ -50,8 +50,10 @@ enum GalleryScope: String, CaseIterable, Identifiable {
     }
 }
 
-/// 仿 iOS 相册四档缩放密度：缩小看到非常多张（9 列），放大每行 3 张大图
+/// 仿 iOS 相册六档缩放密度：缩小最高支持 18 列全景鸟瞰，放大每行 3 张大图
 enum GridDensity: Int, CaseIterable, Identifiable {
+    case ultra18 = 18
+    case macro13 = 13
     case dense9 = 9
     case compact7 = 7
     case month5 = 5
@@ -62,6 +64,8 @@ enum GridDensity: Int, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .ultra18: return "18列 全景"
+        case .macro13: return "13列 极密"
         case .dense9: return "9列 鸟瞰"
         case .compact7: return "7列 紧凑"
         case .month5: return "5列 月览"
@@ -73,6 +77,8 @@ enum GridDensity: Int, CaseIterable, Identifiable {
 
     var spacing: CGFloat {
         switch self {
+        case .ultra18: return 0.5
+        case .macro13: return 1.0
         case .dense9: return 1.5
         case .compact7: return 2.0
         case .month5: return 2.5
@@ -87,12 +93,16 @@ enum GridDensity: Int, CaseIterable, Identifiable {
         case .standard3: return .month5
         case .month5: return .compact7
         case .compact7: return .dense9
-        case .dense9: return .dense9
+        case .dense9: return .macro13
+        case .macro13: return .ultra18
+        case .ultra18: return .ultra18
         }
     }
 
     var nextLarger: GridDensity {
         switch self {
+        case .ultra18: return .macro13
+        case .macro13: return .dense9
         case .dense9: return .compact7
         case .compact7: return .month5
         case .month5: return .standard3
